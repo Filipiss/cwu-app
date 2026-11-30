@@ -143,9 +143,36 @@ function registerNotificationIdentity() {
 }
 
 // ===== Bandeja (ícones ocultos) =====
+// Ícone da bandeja com o ponto de estado da voz (verde ouvindo, amarelo ligando, vermelho erro,
+// azul piscando quando entende um comando). Feito em 32 px com escala 2: nítido em telas com zoom.
+let trayFlashTimer = null;
+let trayFlash = null;
+function trayImage(state) {
+  const base = nativeImage.createFromPath(ICON).resize({ width: 32, height: 32 });
+  if (!state) return base.resize({ width: 16, height: 16 });
+  const { paintDot } = require('./src/utils/trayDot');
+  return nativeImage.createFromBitmap(paintDot(base.toBitmap(), 32, 32, state), { width: 32, height: 32, scaleFactor: 2 });
+}
+
+function updateTrayIcon() {
+  if (!tray) return;
+  const st = voice.status;
+  const state = trayFlash || (st === 'listening' ? 'listening' : st === 'starting' ? 'starting' : st === 'error' ? 'error' : null);
+  try {
+    tray.setImage(trayImage(state));
+    tray.setToolTip(state ? require('./src/utils/trayDot').TOOLTIPS[state] : 'CWU App');
+  } catch (e) { /* mantém o ícone atual */ }
+}
+
+function flashTray(state, ms = 1200) {
+  trayFlash = state;
+  updateTrayIcon();
+  clearTimeout(trayFlashTimer);
+  trayFlashTimer = setTimeout(() => { trayFlash = null; updateTrayIcon(); }, ms);
+}
+
 function createTray() {
-  const image = nativeImage.createFromPath(ICON).resize({ width: 16, height: 16 });
-  tray = new Tray(image);
+  tray = new Tray(trayImage(null));
   tray.setToolTip('CWU App');
   tray.on('click', showMainWindow);
   tray.on('double-click', showMainWindow);
@@ -337,6 +364,7 @@ function windowControl(action) {
 function voiceFeedback({ text, ok, short, sound }) {
   const tts = require('./src/utils/tts');
   const alert = sound || (ok === false ? 'error' : 'ok');
+  if (sound !== 'on' && sound !== 'off' && ok !== false) flashTray('heard');
   if (sound === 'on' || sound === 'off') tts.play(sound);
   else if (tts.canSpeak()) tts.speak(short || text).then((spoken) => { if (!spoken) tts.play(alert); });
   else tts.play(alert);
@@ -439,10 +467,26 @@ async function elevateOnStartIfWanted() {
   try {
     const elevation = require('./src/services/elevationService');
     if ((await elevation.status()).isAdmin) return false;
+    // Com a tarefa criada, reabre sem o aviso do Windows; sem ela, pede a permissão (UAC)
     const r = await elevation.relaunchAsAdmin(); // a instância elevada abre e esta fecha sozinha
     if (r.success) { isQuitting = true; return true; }
   } catch (e) { /* segue sem administrador */ }
   return false;
+}
+
+// Tarefa de "Sempre iniciar como administrador": só dá para criar ou apagar com o app elevado. Cria
+// quando a opção está ligada (para as próximas aberturas não mostrarem o aviso) e apaga quando desligada.
+let lastStartAsAdmin = null;
+async function syncAdminTask() {
+  if (process.platform !== 'win32') return;
+  const want = Boolean(settings().startAsAdmin);
+  if (want === lastStartAsAdmin) return;
+  lastStartAsAdmin = want;
+  try {
+    const elevation = require('./src/services/elevationService');
+    if (want) await elevation.ensureAdminTask();
+    else await elevation.removeAdminTask();
+  } catch (e) { /* segue sem a tarefa */ }
 }
 
 // Previne abrir múltiplas instâncias simultâneas
@@ -455,6 +499,7 @@ if (!gotTheLock) {
   app.whenReady().then(async () => {
     registerNotificationIdentity();
     if (await elevateOnStartIfWanted()) return;
+    syncAdminTask();
     setupUpdates();
     cleanupDownloadedInstallers();
     createWindow();
@@ -468,10 +513,12 @@ if (!gotTheLock) {
     db.events.on('voice-toggle', toggleVoice);
     voice.on('state', (st) => {
       refreshTrayMenu();
+      updateTrayIcon();
       if (st.status === 'error' && st.error) voiceFeedback({ text: st.error, ok: false, short: 'Os comandos de voz pararam. Veja o motivo no app.', sound: 'error' });
     });
     // Configurações alteradas no app: a sobreposição relê sozinha; aqui só reposiciona
     db.events.on('settings', positionOverlay);
+    db.events.on('settings', () => syncAdminTask());
     db.events.on('overlay-toggle', toggleOverlay);
     db.events.on('overlay-size', (size) => {
       overlaySize = size;

@@ -5,7 +5,14 @@
 // bloqueio de instância única do Electron).
 // Caminhos sempre no formato do Windows (também nos testes, que rodam em qualquer SO)
 const path = require('path').win32;
+const crypto = require('crypto');
 const { runPowerShell } = require('../utils/powershell');
+
+// "Sempre iniciar como administrador" sem o aviso do Windows toda vez: na primeira abertura como
+// administrador, o app cria esta tarefa agendada com privilégio máximo (só pode ser criada já
+// elevado). Depois, a instância comum só pede ao Windows para rodar a tarefa, o que não mostra o
+// aviso, e fecha. É a mesma técnica de programas como o MSI Afterburner.
+const TASK_NAME = 'CWU-App-Admin';
 
 const IS_ADMIN = `([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)`;
 
@@ -34,7 +41,72 @@ function buildInnerScript(target) {
   ].join('\n');
 }
 
+// Marca do alvo gravada na descrição da tarefa: se o app mudou de lugar (outra pasta, outra versão
+// instalada em outro caminho), a tarefa é recriada (pura)
+function targetMark(target) {
+  return 'cwu:' + crypto.createHash('sha1').update(JSON.stringify(target)).digest('hex').slice(0, 16);
+}
+
+// Script (roda elevado) que cria ou atualiza a tarefa. A ação é um PowerShell sem janela que espera a
+// instância atual fechar e abre o app (pura, testável)
+function buildTaskScript(target) {
+  const inner = Buffer.from(buildInnerScript(target), 'utf16le').toString('base64');
+  return `
+$ErrorActionPreference = 'Stop'
+try {
+  $a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument '--headless powershell.exe -NoProfile -WindowStyle Hidden -EncodedCommand ${inner}'
+  $p = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest
+  $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::FromMinutes(2)) -MultipleInstances IgnoreNew
+  Register-ScheduledTask -TaskName '${TASK_NAME}' -Description '${targetMark(target)}' -Action $a -Principal $p -Settings $s -Force | Out-Null
+  '{"ok":true}'
+} catch { '{"ok":false}' }`;
+}
+
+function currentTarget() {
+  return buildRelaunchTarget({
+    isElectron: Boolean(process.versions.electron),
+    execPath: process.execPath,
+    argv: process.argv,
+    cwd: process.cwd(),
+    portableExe: process.env.PORTABLE_EXECUTABLE_FILE || null,
+    serverPath: path.resolve(__dirname, '../../server.js')
+  });
+}
+
 class ElevationService {
+  /** A tarefa existe e abre este mesmo app? */
+  async adminTaskReady() {
+    if (process.platform !== 'win32') return false;
+    const r = await runPowerShell(`
+$t = Get-ScheduledTask -TaskName '${TASK_NAME}' -ErrorAction SilentlyContinue
+if ($t) { [PSCustomObject]@{ mark = [string]$t.Description } | ConvertTo-Json -Compress } else { '{"mark":null}' }`, 15000);
+    return Boolean(r.success && r.data && r.data.mark === targetMark(currentTarget()));
+  }
+
+  /** Cria ou atualiza a tarefa (só funciona com o app já como administrador). */
+  async ensureAdminTask() {
+    if (process.platform !== 'win32' || !(await this.status()).isAdmin) return false;
+    if (await this.adminTaskReady()) return true;
+    const r = await runPowerShell(buildTaskScript(currentTarget()), 20000);
+    return Boolean(r.success && r.data && r.data.ok);
+  }
+
+  /** Apaga a tarefa (quando a opção é desligada). */
+  async removeAdminTask() {
+    if (process.platform !== 'win32') return false;
+    const r = await runPowerShell(`
+$t = Get-ScheduledTask -TaskName '${TASK_NAME}' -ErrorAction SilentlyContinue
+if (-not $t) { '{"ok":true}' } else { try { Unregister-ScheduledTask -TaskName '${TASK_NAME}' -Confirm:$false -ErrorAction Stop; '{"ok":true}' } catch { '{"ok":false}' } }`, 15000);
+    return Boolean(r.success && r.data && r.data.ok);
+  }
+
+  /** Reabre como administrador pela tarefa, sem o aviso do Windows. Devolve false se não houver tarefa. */
+  async relaunchViaTask() {
+    if (!(await this.adminTaskReady())) return false;
+    const r = await runPowerShell(`try { Start-ScheduledTask -TaskName '${TASK_NAME}' -ErrorAction Stop; '{"ok":true}' } catch { '{"ok":false}' }`, 15000);
+    return Boolean(r.success && r.data && r.data.ok);
+  }
+
   async status() {
     if (process.platform !== 'win32') return { isAdmin: false, supported: false };
     if (cachedIsAdmin === null) {
@@ -49,14 +121,21 @@ class ElevationService {
     const st = await this.status();
     if (st.isAdmin) return { success: false, message: 'O CWU App já está rodando como administrador.' };
 
-    const target = buildRelaunchTarget({
-      isElectron: Boolean(process.versions.electron),
-      execPath: process.execPath,
-      argv: process.argv,
-      cwd: process.cwd(),
-      portableExe: process.env.PORTABLE_EXECUTABLE_FILE || null,
-      serverPath: path.resolve(__dirname, '../../server.js')
-    });
+    const quitSoon = () => setTimeout(() => {
+      if (process.versions.electron) {
+        try { require('electron').app.quit(); } catch (e) { process.exit(0); }
+      } else {
+        process.exit(0);
+      }
+    }, 600);
+
+    // Com a tarefa criada (opção "Sempre iniciar como administrador"), reabre sem o aviso do Windows
+    if (process.versions.electron && await this.relaunchViaTask()) {
+      quitSoon();
+      return { success: true, mode: st.mode, viaTask: true, message: 'Reabrindo o CWU App como administrador…' };
+    }
+
+    const target = currentTarget();
     const encoded = Buffer.from(buildInnerScript(target), 'utf16le').toString('base64');
 
     // -Verb RunAs mostra o UAC. Se o usuário negar, o Start-Process lança erro e nada é fechado.
@@ -73,13 +152,7 @@ try {
     }
 
     // Responde primeiro e só então encerra esta instância
-    setTimeout(() => {
-      if (process.versions.electron) {
-        try { require('electron').app.quit(); } catch (e) { process.exit(0); }
-      } else {
-        process.exit(0);
-      }
-    }, 600);
+    quitSoon();
 
     return { success: true, mode: st.mode, message: 'Reabrindo o CWU App como administrador…' };
   }
@@ -88,3 +161,6 @@ try {
 module.exports = new ElevationService();
 module.exports.buildRelaunchTarget = buildRelaunchTarget;
 module.exports.buildInnerScript = buildInnerScript;
+module.exports.buildTaskScript = buildTaskScript;
+module.exports.targetMark = targetMark;
+module.exports.TASK_NAME = TASK_NAME;

@@ -24,3 +24,18 @@ test('script interno recebe os dados em base64 (sem injeção) e põe aspas nos 
   assert.match(script, /\[char\]34/);
   assert.match(script, /Start-Sleep -Seconds 2/);
 });
+
+test('administrador sem aviso: tarefa agendada com privilégio máximo que abre este mesmo app', () => {
+  const elev = require('../src/services/elevationService');
+  const target = { exe: 'C:\Program Files\CWU App\CWU App.exe', args: [], cwd: 'C:\Program Files\CWU App' };
+  const script = elev.buildTaskScript(target);
+  assert.equal(elev.TASK_NAME, 'CWU-App-Admin');
+  assert.match(script, /-RunLevel Highest/);
+  assert.match(script, /-LogonType Interactive/);
+  assert.match(script, /conhost\.exe/);
+  assert.ok(script.includes(`-Description '${elev.targetMark(target)}'`), 'marca do alvo na descrição');
+  assert.ok(!script.includes('Program Files'), 'o caminho vai codificado');
+  // Mesmo alvo, mesma marca; outro caminho (app reinstalado em outra pasta), marca diferente
+  assert.equal(elev.targetMark(target), elev.targetMark({ ...target }));
+  assert.notEqual(elev.targetMark(target), elev.targetMark({ ...target, exe: 'D:\CWU\CWU App.exe' }));
+});

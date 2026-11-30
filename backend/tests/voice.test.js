@@ -335,3 +335,16 @@ test('voz: cada sessão de escuta usa arquivos próprios (desligar e ligar rápi
   assert.match(launcher, /type = 'lost'/, 'avisa se o reconhecedor morreu');
   assert.match(voice.recognizerScript('C:/t/g.grxml', { outFile: 'C:/t/o.out' }), /for \(\$i = 0; \$i -lt 20/, 'tenta gravar de novo');
 });
+
+test('bandeja: ponto colorido no canto do ícone conforme o estado da voz', () => {
+  const { paintDot, COLORS } = require('../src/utils/trayDot');
+  const w = 32, h = 32;
+  const base = Buffer.alloc(w * h * 4); // ícone transparente
+  const px = (buf, x, y) => [...buf.slice((y * w + x) * 4, (y * w + x) * 4 + 4)];
+  const green = paintDot(base, w, h, 'listening');
+  const c = px(green, 25, 25); // perto do centro do ponto
+  assert.deepEqual(c, [COLORS.listening[2], COLORS.listening[1], COLORS.listening[0], 255], 'BGRA verde e opaco');
+  assert.deepEqual(px(green, 2, 2), [0, 0, 0, 0], 'o resto do ícone não muda');
+  assert.notDeepEqual(px(paintDot(base, w, h, 'error'), 25, 25), c);
+  assert.deepEqual(paintDot(base, w, h, 'desconhecido'), base, 'sem estado, sem ponto');
+});

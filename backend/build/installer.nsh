@@ -118,5 +118,8 @@
   ${ifNot} ${isUpdated}
     DeleteRegValue HKCU "${CWU_RUN_KEY}" "${CWU_RUN_VALUE}"
     DeleteRegKey HKCU "${CWU_CHOICES_KEY}"
+    ; Tarefa de "Sempre iniciar como administrador" (criada pelo app)
+    nsExec::Exec 'schtasks.exe /Delete /TN "CWU-App-Admin" /F'
+    Pop $0
   ${endif}
 !macroend
