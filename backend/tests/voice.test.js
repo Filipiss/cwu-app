@@ -348,3 +348,33 @@ test('bandeja: ponto colorido no canto do ícone conforme o estado da voz', () =
   assert.notDeepEqual(px(paintDot(base, w, h, 'error'), 25, 25), c);
   assert.deepEqual(paintDot(base, w, h, 'desconhecido'), base, 'sem estado, sem ponto');
 });
+
+test('voz: Whisper — arquivos fixos, captura em C# e frases como o Whisper escreve', () => {
+  const pack = require('../src/services/voicePack');
+  assert.equal(pack.WHISPER.url, 'https://github.com/ggml-org/whisper.cpp/releases/download/b5454/whisper-bin-x64.zip');
+  assert.equal(pack.WHISPER.model, 'ggml-base-q5_1.bin');
+  const src = require('fs').readFileSync(require.resolve('../src/native/cwu-mic.cs'), 'utf8');
+  assert.match(src, /waveInOpen/);
+  assert.match(src, /RATE = 16000/, 'formato do Whisper');
+  // "Ei" escrito como "E" ou "Em", e palavras quase iguais
+  assert.equal(P('E CWU, abre memória RAM.')?.id, 'navigate');
+  assert.equal(P('Em app, executo boost.')?.id, 'boost');
+  assert.deepEqual(P('Ei app, subeposição no canto superior direito.'), { id: 'overlay_position', arg: 'top-right' });
+  // tolerância só em palavras longas: curtas continuam exatas
+  assert.equal(intents.sameWord('posiciono', 'posiciona'), true);
+  assert.equal(intents.sameWord('ligar', 'desligar'), false);
+  assert.equal(intents.sameWord('maximizar', 'minimizar'), false);
+  assert.equal(P('ei app minimiza')?.id, 'hide_app');
+});
+
+test('voz: Whisper — fila curta de falas (as antigas caem se a pessoa falar muito seguido)', async () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const files = [1, 2, 3, 4].map(i => { const f = path.join(os.tmpdir(), `cwu-fila-${process.pid}-${i}.wav`); fs.writeFileSync(f, 'x'); return f; });
+  const w = { queue: [], busy: true, ready: true, port: 1 }; // ocupado: só enfileira
+  for (const f of files) await voice.transcribe(w, f);
+  assert.deepEqual(w.queue, files.slice(2), 'fica com as 2 mais recentes');
+  assert.equal(fs.existsSync(files[0]), false, 'as antigas são apagadas');
+  for (const f of files) { try { fs.unlinkSync(f); } catch (e) {} }
+});

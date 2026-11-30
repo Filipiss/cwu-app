@@ -519,6 +519,14 @@ if (!gotTheLock) {
     // Configurações alteradas no app: a sobreposição relê sozinha; aqui só reposiciona
     db.events.on('settings', positionOverlay);
     db.events.on('settings', () => syncAdminTask());
+    // Trocou o motor de reconhecimento com a voz ligada: religa já com o novo
+    let lastEngine = settings().voiceEngine;
+    db.events.on('settings', () => {
+      const engine = settings().voiceEngine;
+      if (engine === lastEngine) return;
+      lastEngine = engine;
+      if (voice.status === 'listening' || voice.status === 'starting') { voice.stop(); setTimeout(() => voice.start(), 400); }
+    });
     db.events.on('overlay-toggle', toggleOverlay);
     db.events.on('overlay-size', (size) => {
       overlaySize = size;

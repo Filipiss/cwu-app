@@ -228,14 +228,37 @@ const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-
   .replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
 const tok = (s) => norm(s).split(' ').filter(Boolean);
 const NV = Object.fromEntries(Object.entries(V).map(([k, list]) => [k, list.map(tok)]));
-const WAKE_TOK = WAKE.map(tok);
+// Além das palavras de ativação da gramática, o texto livre (Whisper) costuma escrever "Ei" como "E"
+const WAKE_LOOSE = ['e app', 'e cwu', 'e chico', 'em app', 'em cwu', 'em chico', 'hei app', 'hei chico', 'é app', 'é chico'];
+const WAKE_TOK = [...WAKE, ...WAKE_LOOSE].map(tok);
+
+// Distância de edição entre duas palavras (pura)
+function lev(a, b) {
+  if (a === b) return 0;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+// Palavra ouvida "bate" com a palavra-chave: igual, ou quase igual quando a palavra é longa
+// ("subeposição" = "sobreposição", "posiciono" = "posiciona"). Palavras curtas precisam ser exatas,
+// para "ligar" nunca virar "desligar" e "minimizar" nunca virar "maximizar" (pura).
+function sameWord(heard, word) {
+  if (heard === word) return true;
+  if (word.length < 6 || Math.abs(heard.length - word.length) > 2) return false;
+  return lev(heard, word) <= (word.length >= 11 ? 2 : 1);
+}
 
 // Procura a palavra-chave (qualquer sinônimo) a partir da posição "from". Devolve onde termina.
 function findSlot(tokens, from, key) {
   let best = null;
   for (const syn of NV[key]) {
     for (let i = from; i + syn.length <= tokens.length; i++) {
-      if (syn.every((w, j) => tokens[i + j] === w)) {
+      if (syn.every((w, j) => sameWord(tokens[i + j], w))) {
         if (!best || i < best.start || (i === best.start && syn.length > best.len)) best = { start: i, len: syn.length };
         break;
       }
@@ -322,4 +345,4 @@ function fromTag(tag) {
   return intent ? { id: intent.id, arg: intent.arg } : null;
 }
 
-module.exports = { UNKNOWN, hasWake, WAKE, V, INTENTS, POSITIONS, OVERLAY_ITEMS, TWEAKS, PAGES, parseIntent, buildGrammar, fromTag, norm };
+module.exports = { sameWord, UNKNOWN, hasWake, WAKE, V, INTENTS, POSITIONS, OVERLAY_ITEMS, TWEAKS, PAGES, parseIntent, buildGrammar, fromTag, norm };

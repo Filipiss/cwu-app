@@ -112,6 +112,8 @@ const routes = [
   // Pacote de vozes (Piper): baixar, cancelar, remover e ouvir; e os alertas sonoros
   { method: 'GET', path: '/api/voice/pack', handler: (req, res) => res.json({ success: true, data: require('../services/voicePack').status() }) },
   { method: 'POST', path: '/api/voice/pack/install', handler: (req, res) => res.json({ success: true, data: require('../services/voicePack').install(String((req.body || {}).voice || '')) }) },
+  { method: 'POST', path: '/api/voice/whisper/install', handler: (req, res) => res.json({ success: true, data: require('../services/voicePack').installWhisper() }) },
+  { method: 'POST', path: '/api/voice/whisper/remove', handler: (req, res) => res.json({ success: true, data: require('../services/voicePack').removeWhisper() }) },
   { method: 'POST', path: '/api/voice/pack/cancel', handler: (req, res) => res.json({ success: true, data: require('../services/voicePack').cancel() }) },
   { method: 'POST', path: '/api/voice/pack/remove', handler: async (req, res) => res.json({ success: true, data: await require('../services/voicePack').remove((req.body || {}).voice || null) }) },
   { method: 'POST', path: '/api/voice/preview', handler: async (req, res) => {

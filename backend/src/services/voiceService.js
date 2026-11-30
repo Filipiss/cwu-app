@@ -233,6 +233,9 @@ function isElevated() {
   return elevatedCache;
 }
 
+// Dica de vocabulário para o Whisper: ajuda a acertar o nome do app e as palavras dos comandos
+const WHISPER_PROMPT = 'Ei app, Ei Chico, Ei CWU. Sobreposição, HUD, boost, FPS, CPU, GPU, memória RAM, game bar, drivers, telemetria, tela cheia, minimizar.';
+
 const ERRORS = {
   microphone: 'O Windows bloqueou o microfone para o CWU App. Libere em Configurações › Privacidade e segurança › Microfone › "Permitir que aplicativos da área de trabalho acessem o microfone".',
   language: 'O reconhecimento de fala em português não está instalado neste Windows. Instale em Configurações › Hora e idioma › Idioma e região › Português (Brasil) › Opções › Reconhecimento de fala.',
@@ -286,7 +289,13 @@ class VoiceService extends EventEmitter {
     this.wanted = true;
     this.errorCode = null;
     this.setStatus('starting');
-    logHeard({ event: 'start', elevated: isElevated() });
+    // Motor escolhido em Preferências: o do Windows (padrão) ou o Whisper (pacote de vozes)
+    let whisper = null;
+    if (db.getSettings().voiceEngine === 'whisper') {
+      try { whisper = require('./voicePack').whisperFiles(); } catch (e) { whisper = null; }
+    }
+    logHeard({ event: 'start', elevated: isElevated(), engine: whisper ? 'whisper' : 'windows' });
+    if (whisper) return this.startWhisper(whisper);
     let grammar;
     try { grammar = this.grammarFile(); } catch (e) { this.setStatus('error', ERRORS.failed); return this.snapshot(); }
     const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', '-'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -294,8 +303,23 @@ class VoiceService extends EventEmitter {
     this.buffer = '';
     child.stdout.on('data', (chunk) => this.onData(chunk));
     child.stderr.on('data', () => {});
-    child.on('error', () => { if (this.child === child) { this.child = null; this.setStatus('error', ERRORS.failed); } });
     const temp = [grammar];
+    this.watchChild(child, temp);
+    if (isElevated()) {
+      const base = grammar.replace(/\.grxml$/, '');
+      const outFile = `${base}.out`;
+      const ps1 = `${base}.ps1`;
+      temp.push(outFile, ps1);
+      child.stdin.end(elevatedLauncherScript(ps1, outFile, recognizerScript(grammar, { outFile, watchPid: WATCH_PID })));
+    } else {
+      child.stdin.end(recognizerScript(grammar));
+    }
+    return this.snapshot();
+  }
+
+  // Saída do processo de escuta: limpa os arquivos e, se parou sozinho, liga de novo
+  watchChild(child, temp) {
+    child.on('error', () => { if (this.child === child) { this.child = null; this.setStatus('error', ERRORS.failed); } });
     child.on('exit', (code) => {
       logHeard({ event: 'exit', code, expected: this.child !== child });
       // O reconhecedor (tarefa agendada) leva até meio segundo para notar e soltar os arquivos
@@ -320,16 +344,85 @@ class VoiceService extends EventEmitter {
       else this.setStatus('off');
       this.wanted = false;
     });
-    if (isElevated()) {
-      const base = grammar.replace(/\.grxml$/, '');
-      const outFile = `${base}.out`;
-      const ps1 = `${base}.ps1`;
-      temp.push(outFile, ps1);
-      child.stdin.end(elevatedLauncherScript(ps1, outFile, recognizerScript(grammar, { outFile, watchPid: WATCH_PID })));
-    } else {
-      child.stdin.end(recognizerScript(grammar));
-    }
+  }
+
+  // ---------------------------------------------------------------- motor Whisper
+  // O servidor do Whisper fica com o modelo carregado; a captura (cwu-mic.exe) detecta cada fala e
+  // grava um .wav, que vai para o servidor com uma dica do vocabulário do app. Funciona igual com o
+  // app como administrador (não usa o reconhecedor do Windows).
+  startWhisper({ server, model, mic }) {
+    const session = (this.session = (this.session || 0) + 1);
+    const outDir = path.join(os.tmpdir(), `cwu-voice-${process.pid}-${session}`);
+    fs.mkdirSync(outDir, { recursive: true });
+    const port = 20000 + Math.floor(Math.random() * 20000);
+    const threads = String(Math.max(2, Math.min(8, os.cpus().length)));
+    const srv = spawn(server, ['-m', model, '-l', 'pt', '--host', '127.0.0.1', '--port', String(port), '-nt', '-t', threads, '-ac', '512', '-nf'],
+      { cwd: path.dirname(server), windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'] });
+    const child = spawn(mic, [outDir], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    this.child = child;
+    this.whisper = { srv, port, ready: false, micReady: false, queue: [], busy: false };
+    const w = this.whisper;
+    // Se o servidor cair, derruba a captura: a saída dela religa tudo
+    srv.on('exit', () => { if (this.child === child) { try { child.kill(); } catch (e) {} } });
+    child.on('exit', () => {
+      try { srv.kill(); } catch (e) {}
+      setTimeout(() => { try { fs.rmSync(outDir, { recursive: true, force: true }); } catch (e) {} }, 1000).unref();
+    });
+    this.watchChild(child, []);
+    const readyCheck = () => {
+      if (w.ready && w.micReady && this.child === child && this.status !== 'listening') {
+        this.setStatus('listening');
+        logHeard({ event: 'ready', mode: 'whisper' });
+      }
+    };
+    let buf = '';
+    child.stdout.on('data', (d) => {
+      buf += d.toString('utf8');
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop();
+      for (const line of lines) {
+        const at = line.indexOf('@@MIC@@');
+        if (at < 0) continue;
+        const msg = line.slice(at + 7).trim();
+        if (msg === 'ready') { w.micReady = true; readyCheck(); }
+        else if (msg.startsWith('error')) { this.errorCode = 'microphone'; logHeard({ event: 'error', code: 'microphone', message: msg }); }
+        else if (/\.wav$/i.test(msg)) this.transcribe(w, msg);
+      }
+    });
+    // Espera o servidor carregar o modelo (até 30 s)
+    (async () => {
+      const t0 = Date.now();
+      while (this.child === child && Date.now() - t0 < 30000) {
+        try { await fetch(`http://127.0.0.1:${port}/`); w.ready = true; readyCheck(); return; } catch (e) { await new Promise(r => setTimeout(r, 250)); }
+      }
+      if (this.child === child) { this.errorCode = 'failed'; logHeard({ event: 'error', code: 'failed', message: 'o Whisper não abriu' }); try { child.kill(); } catch (e) {} }
+    })();
     return this.snapshot();
+  }
+
+  // Manda a fala para o Whisper. Fila curta: se a pessoa falar muito seguido, as falas antigas caem.
+  async transcribe(w, file) {
+    w.queue.push(file);
+    while (w.queue.length > 2) { try { fs.unlinkSync(w.queue.shift()); } catch (e) {} }
+    if (w.busy || !w.ready) return;
+    w.busy = true;
+    try {
+      while (w.queue.length) {
+        const f = w.queue.shift();
+        let text = '';
+        try {
+          const fd = new FormData();
+          fd.append('file', new Blob([fs.readFileSync(f)], { type: 'audio/wav' }), 'fala.wav');
+          fd.append('prompt', WHISPER_PROMPT);
+          fd.append('language', 'pt');
+          fd.append('response_format', 'json');
+          const res = await fetch(`http://127.0.0.1:${w.port}/inference`, { method: 'POST', body: fd });
+          text = String((await res.json()).text || '').trim();
+        } catch (e) { /* servidor ocupado ou caindo: a fala se perde */ }
+        try { fs.unlinkSync(f); } catch (e) {}
+        if (text) await this.onHeard({ text, tag: '', confidence: null });
+      }
+    } finally { w.busy = false; }
   }
 
   stop() {
@@ -337,6 +430,7 @@ class VoiceService extends EventEmitter {
     const child = this.child;
     this.child = null;
     if (child) { try { child.kill(); } catch (e) {} }
+    if (this.whisper) { try { this.whisper.srv.kill(); } catch (e) {} this.whisper = null; }
     this.setStatus('off');
     return this.snapshot();
   }

@@ -30,6 +30,18 @@ const VOICES = [
 ];
 const DEFAULT_VOICE = 'faber';
 
+// Reconhecimento de voz com o Whisper (opcional, mais preciso que o do Windows e funciona com o app
+// como administrador): whisper.cpp build b5454 (licença MIT, github.com/ggml-org/whisper.cpp) e o
+// modelo multilíngue "base" quantizado (huggingface.co/ggerganov/whisper.cpp)
+const WHISPER = {
+  url: 'https://github.com/ggml-org/whisper.cpp/releases/download/b5454/whisper-bin-x64.zip',
+  size: 8928640,
+  modelUrl: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin',
+  modelSize: 59707625,
+  model: 'ggml-base-q5_1.bin'
+};
+const MIC_SOURCE = path.join(__dirname, '..', 'native', 'cwu-mic.cs');
+
 const voiceFiles = (v) => {
   const base = `pt_BR-${v.id}-${v.quality}`;
   return { model: `${base}.onnx`, config: `${base}.onnx.json`, url: `${HF}/${v.id}/${v.quality}/${base}.onnx` };
@@ -40,6 +52,36 @@ const packDir = () => path.join(db.dataDir || path.join(os.homedir(), 'CWU-App')
 function findPiper(dir = packDir()) {
   for (const p of [path.join(dir, 'piper', 'piper.exe'), path.join(dir, 'piper.exe')]) if (fs.existsSync(p)) return p;
   return null;
+}
+
+const whisperDir = (dir = packDir()) => path.join(dir, 'whisper');
+
+function findWhisperServer(dir = packDir()) {
+  for (const p of [path.join(whisperDir(dir), 'Release', 'whisper-server.exe'), path.join(whisperDir(dir), 'whisper-server.exe')]) if (fs.existsSync(p)) return p;
+  return null;
+}
+
+function whisperModel(dir = packDir()) {
+  const f = path.join(whisperDir(dir), WHISPER.model);
+  try { return fs.statSync(f).size === WHISPER.modelSize ? f : null; } catch (e) { return null; }
+}
+
+// Captura do microfone (C#, compilada no próprio PC). Recompila se o código mudar.
+function micExe(dir = packDir()) {
+  const exe = path.join(whisperDir(dir), 'cwu-mic.exe');
+  const src = fs.readFileSync(MIC_SOURCE, 'utf8');
+  const stamp = path.join(whisperDir(dir), 'cwu-mic.hash');
+  const hash = require('crypto').createHash('sha1').update(src).digest('hex');
+  try { if (fs.existsSync(exe) && fs.readFileSync(stamp, 'utf8') === hash) return exe; } catch (e) {}
+  const csc = path.join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+  if (!fs.existsSync(csc)) throw new Error('compilador do .NET Framework não encontrado');
+  const tmpSrc = path.join(whisperDir(dir), 'cwu-mic.cs');
+  fs.mkdirSync(whisperDir(dir), { recursive: true });
+  fs.writeFileSync(tmpSrc, src);
+  const r = require('child_process').spawnSync(csc, ['-nologo', '-optimize', '-target:exe', `-out:${exe}`, tmpSrc], { windowsHide: true, encoding: 'utf8' });
+  if (r.status !== 0 || !fs.existsSync(exe)) throw new Error('falha ao compilar a captura do microfone');
+  fs.writeFileSync(stamp, hash);
+  return exe;
 }
 
 function voiceInstalled(v, dir = packDir()) {
@@ -74,7 +116,68 @@ class VoicePack extends EventEmitter {
       voice: this.job.voice, received: this.job.received, total: this.job.total,
       speed: this.job.speed || 0, step: this.job.step
     } : null;
-    return { engine, installed: voices.some(v => v.installed), voices, downloading: job, error: this.error, defaultVoice: DEFAULT_VOICE };
+    const whisper = { installed: Boolean(findWhisperServer(dir) && whisperModel(dir)), size: WHISPER.size + WHISPER.modelSize };
+    return { engine, installed: voices.some(v => v.installed), voices, whisper, downloading: job, error: this.error, defaultVoice: DEFAULT_VOICE };
+  }
+
+  /** Arquivos do Whisper prontos para usar: { server, model, mic } ou null. */
+  whisperFiles() {
+    const dir = packDir();
+    const server = findWhisperServer(dir);
+    const model = whisperModel(dir);
+    if (!server || !model) return null;
+    return { server, model, mic: micExe(dir) };
+  }
+
+  /** Baixa e instala o Whisper (programa + modelo) e compila a captura do microfone. */
+  installWhisper() {
+    if (this.job) return this.status();
+    const dir = packDir();
+    const wdir = whisperDir(dir);
+    const needEngine = !findWhisperServer(dir);
+    const needModel = !whisperModel(dir);
+    this.error = null;
+    this.job = {
+      voice: 'whisper', received: 0, total: (needEngine ? WHISPER.size : 0) + (needModel ? WHISPER.modelSize : 0),
+      samples: [], speed: 0, step: needEngine ? 'whisper-engine' : 'whisper-model', abort: new AbortController()
+    };
+    (async () => {
+      fs.mkdirSync(wdir, { recursive: true });
+      if (needEngine) {
+        const zip = path.join(wdir, 'whisper.zip');
+        await this.download(WHISPER.url, zip, WHISPER.size);
+        this.job.step = 'extract';
+        const b = (s) => Buffer.from(s, 'utf8').toString('base64');
+        await runPowerShell(`
+$zip = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b(zip)}'))
+$dest = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b(wdir)}'))
+Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
+Remove-Item -LiteralPath $zip -Force
+'ok' | ConvertTo-Json`, 120000);
+        if (!findWhisperServer(dir)) throw new Error('não foi possível extrair o Whisper');
+      }
+      if (needModel) {
+        this.job.step = 'whisper-model';
+        await this.download(WHISPER.modelUrl, path.join(wdir, WHISPER.model), WHISPER.modelSize);
+      }
+      this.job.step = 'whisper-mic';
+      micExe(dir);
+    })().catch((e) => {
+      this.error = this.job && this.job.abort.signal.aborted ? null : `Não foi possível instalar o Whisper (${e.message}). Verifique a internet e tente de novo.`;
+      try { for (const f of fs.readdirSync(wdir)) if (/\.part$|\.zip$/.test(f)) fs.unlinkSync(path.join(wdir, f)); } catch (err) {}
+    }).finally(() => {
+      this.job = null;
+      this.emit('change', this.status());
+    });
+    return this.status();
+  }
+
+  removeWhisper() {
+    if (this.job) return this.status();
+    try { fs.rmSync(whisperDir(), { recursive: true, force: true }); } catch (e) {}
+    if (db.getSettings().voiceEngine === 'whisper') db.updateSettings({ voiceEngine: 'windows' });
+    this.emit('change', this.status());
+    return this.status();
   }
 
   isReady() { return this.status().installed; }
@@ -235,6 +338,7 @@ const instance = new VoicePack();
 process.on('exit', () => instance.stopPiper());
 module.exports = instance;
 module.exports.VOICES = VOICES;
+module.exports.WHISPER = WHISPER;
 module.exports.ENGINE = ENGINE;
 module.exports.voiceFiles = voiceFiles;
 module.exports.speakable = speakable;

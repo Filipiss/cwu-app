@@ -712,6 +712,18 @@ window.CWU_TRANSLATIONS = {
     "Remover pacote de vozes?": "Remove voice pack?",
     "O app volta a responder só com os alertas sonoros. Dá para baixar de novo quando quiser.": "The app goes back to answering with sound alerts only. You can download it again anytime.",
     "Remover": "Remove",
-    "Não foi possível tocar a voz. Tente baixar o pacote de novo.": "Couldn't play the voice. Try downloading the pack again."
+    "Não foi possível tocar a voz. Tente baixar o pacote de novo.": "Couldn't play the voice. Try downloading the pack again.",
+    "Reconhecimento de voz": "Speech recognition",
+    "Windows (padrão)": "Windows (default)",
+    "Reconhecimento de fala do próprio Windows, já instalado. Entende bem as palavras-chave dos comandos.": "Windows' own speech recognition, already installed. Understands the command keywords well.",
+    "Whisper (mais preciso)": "Whisper (more accurate)",
+    "Entende fala livre muito melhor e funciona igual com o app como administrador. Roda no seu PC, sem internet. Usa mais processador enquanto você fala.": "Understands free speech much better and works the same with the app as administrator. Runs on your PC, offline. Uses more CPU while you speak.",
+    "Preparando o microfone…": "Preparing the microphone…",
+    "Instalando o Whisper…": "Installing Whisper…",
+    "Baixando o Whisper…": "Downloading Whisper…",
+    "Baixar o Whisper": "Download Whisper",
+    "Remover o Whisper": "Remove Whisper",
+    "Remover o Whisper?": "Remove Whisper?",
+    "O reconhecimento volta para o do Windows. Dá para baixar de novo quando quiser.": "Recognition goes back to Windows'. You can download it again anytime."
   }
 };

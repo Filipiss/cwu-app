@@ -9,6 +9,8 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e
 - Atalhos personalizáveis em Configurações › Preferências: troque o atalho da sobreposição e o dos comandos de voz. O app só aceita combinações que o Windows deixa usar (não em uso por outro programa)
 
 ### Melhorado
+- Reconhecimento de voz com o Whisper (opcional, em Preferências › Comandos de voz › Reconhecimento de voz): entende fala livre bem melhor que o reconhecedor do Windows e funciona igual com o app como administrador. Roda no PC, sem internet (download único de cerca de 66 MB: whisper.cpp e o modelo "base"). O microfone é capturado por um pequeno programa compilado no próprio PC, que detecta o começo e o fim de cada fala; cada frase é entendida em cerca de 1 segundo
+- Comandos de voz mais tolerantes: palavras longas quase iguais valem ("subeposição" = "sobreposição"), e "E app"/"Em app" contam como "Ei app"
 - "Sempre iniciar como administrador": o Windows só pede a permissão na primeira vez. O app cria uma tarefa agendada com privilégio máximo e, nas próximas aberturas, já abre como administrador sem perguntar (a mesma técnica do MSI Afterburner). Desligando a opção, a tarefa é apagada na próxima abertura como administrador; a desinstalação também a remove
 - Ícone da bandeja mostra o estado dos comandos de voz: ponto verde ouvindo, amarelo ligando, vermelho com erro e azul piscando quando entende um comando
 

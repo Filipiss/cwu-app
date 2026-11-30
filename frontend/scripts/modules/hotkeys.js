@@ -165,7 +165,7 @@ const HotkeysModule = {
     const def = st.voices.find(v => v.id === st.defaultVoice) || st.voices[0];
     const size = this.mb((st.engine ? 0 : 22477236) + def.size);
     let html = '';
-    if (st.downloading) {
+    if (st.downloading && st.downloading.voice !== 'whisper') {
       const d = st.downloading;
       const pct = d.total ? Math.min(100, Math.round(d.received / d.total * 100)) : 0;
       const step = d.step === 'engine' ? this.t('Baixando o Piper…') : d.step === 'extract' ? this.t('Instalando o Piper…') : `${this.t('Baixando a voz')} ${this.esc((st.voices.find(v => v.id === d.voice) || {}).name || '')}…`;
@@ -194,6 +194,8 @@ const HotkeysModule = {
     body.querySelector('#btn-voice-pack-cancel')?.addEventListener('click', async () => { await API.request('/api/voice/pack/cancel', { method: 'POST', body: '{}' }).catch(() => {}); this.loadPack(); });
     body.querySelector('#btn-voice-pack-remove')?.addEventListener('click', () => this.removePack());
 
+    this.renderEngine();
+
     // Opções de fala: só com o pacote instalado
     opts?.classList.toggle('u-hidden', !st.installed);
     const sel = document.getElementById('setting-voice-name');
@@ -205,6 +207,56 @@ const HotkeysModule = {
       if (active) sel.value = active.id;
       sel.disabled = Boolean(st.downloading);
     }
+  },
+
+  // Motor de reconhecimento: Windows (padrão) ou Whisper (baixado à parte)
+  renderEngine() {
+    const box = document.getElementById('voice-engine-body');
+    const st = this.pack;
+    if (!box || !st) return;
+    const w = st.whisper || {};
+    const engine = (typeof SettingsModule !== 'undefined' && SettingsModule.settings.voiceEngine) || 'windows';
+    const busy = st.downloading && st.downloading.voice === 'whisper';
+    const opt = (id, title, hint, disabled) => `<label class="c-check-row">
+        <input type="radio" name="voice-engine" value="${id}" ${engine === id ? 'checked' : ''} ${disabled ? 'disabled' : ''}>
+        <span class="c-check-row__text"><span>${title}</span><span class="c-field__hint">${hint}</span></span>
+      </label>`;
+    let html = opt('windows', this.t('Windows (padrão)'), this.t('Reconhecimento de fala do próprio Windows, já instalado. Entende bem as palavras-chave dos comandos.'), false) +
+      opt('whisper', this.t('Whisper (mais preciso)'), this.t('Entende fala livre muito melhor e funciona igual com o app como administrador. Roda no seu PC, sem internet. Usa mais processador enquanto você fala.'), !w.installed);
+    if (busy) {
+      const d = st.downloading;
+      const pct = d.total ? Math.min(100, Math.round(d.received / d.total * 100)) : 0;
+      const step = d.step === 'whisper-mic' ? this.t('Preparando o microfone…') : d.step === 'extract' ? this.t('Instalando o Whisper…') : this.t('Baixando o Whisper…');
+      html += `<div class="c-voice__progress">
+        <span class="c-field__hint">${step} ${this.mb(d.received)} ${this.t('de')} ${this.mb(d.total)} MB${d.speed ? ` · ${this.mb(d.speed)} MB/s` : ''}</span>
+        <div class="c-progress-bar"><div class="c-progress-bar__fill" style="width:${pct}%"></div></div>
+        <div><button type="button" class="c-btn c-btn--secondary c-btn--sm" id="btn-whisper-cancel">${this.t('Cancelar')}</button></div>
+      </div>`;
+    } else if (!w.installed) {
+      html += `<div class="c-voice__pack-row">
+        <button type="button" class="c-btn c-btn--secondary c-btn--sm" id="btn-whisper-install" ${st.downloading ? 'disabled' : ''}><svg class=c-icon aria-hidden=true><use href=#i-download></use></svg> <span>${this.t('Baixar o Whisper')}</span></button>
+        <span class="c-field__hint">${this.t('Download único de')} ${this.mb(w.size)} MB</span>
+      </div>`;
+    } else {
+      html += `<div class="c-voice__pack-row"><button type="button" class="c-btn c-btn--ghost c-btn--sm" id="btn-whisper-remove">${this.t('Remover o Whisper')}</button></div>`;
+    }
+    box.innerHTML = html;
+    box.querySelectorAll('input[name="voice-engine"]').forEach(r => r.addEventListener('change', () => {
+      SettingsModule.settings.voiceEngine = r.value;
+      SettingsModule.saveSettings();
+    }));
+    box.querySelector('#btn-whisper-install')?.addEventListener('click', async () => {
+      await API.request('/api/voice/whisper/install', { method: 'POST', body: '{}' }).catch(() => {});
+      this.loadPack();
+    });
+    box.querySelector('#btn-whisper-cancel')?.addEventListener('click', async () => { await API.request('/api/voice/pack/cancel', { method: 'POST', body: '{}' }).catch(() => {}); this.loadPack(); });
+    box.querySelector('#btn-whisper-remove')?.addEventListener('click', async () => {
+      const ok = await Confirm.ask({ title: this.t('Remover o Whisper?'), message: this.t('O reconhecimento volta para o do Windows. Dá para baixar de novo quando quiser.'), confirmLabel: this.t('Remover'), danger: true });
+      if (!ok) return;
+      await API.request('/api/voice/whisper/remove', { method: 'POST', body: '{}' }).catch(() => {});
+      if (SettingsModule.settings.voiceEngine === 'whisper') SettingsModule.settings.voiceEngine = 'windows';
+      this.loadPack();
+    });
   },
 
   async installVoice(voice) {

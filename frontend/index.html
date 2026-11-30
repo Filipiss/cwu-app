@@ -1034,10 +1034,14 @@
                 <h3 class="c-card__title"><svg class=c-icon aria-hidden=true><use href=#i-mic></use></svg> Comandos de voz</h3>
                 <span class="c-badge c-badge--neutral" id="voice-status">Desligado</span>
               </div>
-              <p class="c-field__hint">Ligue pelo atalho (padrão Alt + H) ou pelo botão. Com a escuta ligada, chame o app com <strong>"Ei app"</strong>, <strong>"Ei CWU"</strong> ou <strong>"Ei Chico"</strong> e fale o comando. Usa o reconhecimento de fala do próprio Windows, em português e sem internet: o áudio não sai do seu PC.</p>
+              <p class="c-field__hint">Ligue pelo atalho (padrão Alt + H) ou pelo botão. Com a escuta ligada, chame o app com <strong>"Ei app"</strong>, <strong>"Ei CWU"</strong> ou <strong>"Ei Chico"</strong> e fale o comando. Tudo roda no seu PC, em português e sem internet: o áudio não sai do seu computador.</p>
               <p class="c-field__hint c-voice__error u-hidden" id="voice-error"></p>
               <div class="c-form">
                 <div><button type="button" class="c-btn c-btn--primary c-btn--sm" id="btn-voice-toggle"><svg class=c-icon aria-hidden=true><use href=#i-mic></use></svg> <span>Ligar comandos de voz</span></button></div>
+                <div class="c-voice__block" id="voice-engine">
+                  <span class="c-field__label">Reconhecimento de voz</span>
+                  <div id="voice-engine-body"><p class="c-field__hint">Carregando…</p></div>
+                </div>
                 <div class="c-voice__block">
                   <span class="c-field__label">Alertas sonoros</span>
                   <p class="c-field__hint">O app confirma com sons: ao ligar e desligar, quando você pergunta "você me escuta?", quando entende um comando e quando não entende.</p>
