@@ -14,22 +14,80 @@ const intents = require('./voiceIntents');
 
 const LANGUAGE = 'pt-BR';
 
-/** Comando a partir do que o reconhecedor devolveu: a etiqueta da gramática ou, sem ela, o texto (pura). */
+/**
+ * Comando a partir do que o reconhecedor devolveu (pura). Primeiro o texto: o interpretador escolhe o
+ * comando mais específico ("abrir o boost" abre a aba, não executa o boost). A etiqueta da gramática
+ * é só o plano B, porque o reconhecedor pode seguir qualquer caminho que sirva na frase.
+ */
 function resolveCommand({ tag, text }) {
-  return intents.fromTag(tag) || intents.parseIntent(text);
+  return intents.parseIntent(text) || intents.fromTag(tag);
 }
+
+// Diário do que a voz ouviu (para entender quando um comando não funciona)
+const LOG_MAX = 300;
+function logHeard(entry) {
+  try {
+    const file = path.join(db.dataDir || os.tmpdir(), 'voice.log');
+    let lines = [];
+    try { lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean); } catch (e) {}
+    lines.push(JSON.stringify({ at: new Date().toISOString(), ...entry }));
+    fs.writeFileSync(file, lines.slice(-LOG_MAX).join('\n') + '\n', 'utf8');
+  } catch (e) {}
+}
+
+const WATCH_PID = '__CWU_WATCH_PID__';
+
+// Ajudante em C# que recebe os eventos da escuta contínua do Windows (o PowerShell 5.1 não consegue)
+const LISTENER_CS = Buffer.from(`using System;
+using System.Collections.Concurrent;
+using Windows.Media.SpeechRecognition;
+public class CwuVoiceListener {
+  private readonly BlockingCollection<object[]> queue = new BlockingCollection<object[]>();
+  public void Attach(SpeechRecognizer rec) {
+    rec.ContinuousRecognitionSession.ResultGenerated += (s, e) => queue.Add(new object[] { "result", e.Result });
+    rec.ContinuousRecognitionSession.Completed += (s, e) => queue.Add(new object[] { "done", e.Status.ToString() });
+  }
+  public object[] Next(int ms) { object[] x; return queue.TryTake(out x, ms) ? x : null; }
+}
+`, 'utf8').toString('base64');
 
 // Script do reconhecedor: escuta em loop e avisa por linha "@@VOICE@@{json}". O texto vai em base64
 // (para não depender da codificação do console) junto com a etiqueta do comando definida na gramática.
-function recognizerScript(grammarPath) {
+// Com "outFile", as linhas vão para esse arquivo em vez do console, e com "watchPid" o script se
+// encerra sozinho quando aquele processo termina (usado quando o app está como administrador).
+function recognizerScript(grammarPath, { outFile = null, watchPid = null } = {}) {
   const p = Buffer.from(grammarPath, 'utf8').toString('base64');
+  const o = outFile ? Buffer.from(outFile, 'utf8').toString('base64') : '';
   return `
 $ErrorActionPreference = 'Stop'
-function Out-Voice($o) { [Console]::Out.WriteLine('@@VOICE@@' + ($o | ConvertTo-Json -Compress)); [Console]::Out.Flush() }
+$outFile = ${outFile ? `[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${o}'))` : '$null'}
+$watchPid = ${watchPid ? `'${watchPid}'` : '$null'}
+$utf8 = New-Object Text.UTF8Encoding $false
+function Out-Voice($o) {
+  $line = '@@VOICE@@' + ($o | ConvertTo-Json -Compress)
+  if (-not $outFile) { [Console]::Out.WriteLine($line); [Console]::Out.Flush(); return }
+  # O arquivo pode estar ocupado por um instante (antivírus, leitura do app): tenta de novo
+  for ($i = 0; $i -lt 20; $i++) {
+    try { [IO.File]::AppendAllText($outFile, $line + [char]10, $utf8); return } catch { Start-Sleep -Milliseconds 50 }
+  }
+}
+function Get-Inner($ex) { while ($ex.InnerException) { $ex = $ex.InnerException }; $ex.Message }
+Out-Voice @{ type = 'pid'; pid = $PID }
+function Test-Watch { if ($watchPid -and -not (Get-Process -Id ([int]$watchPid) -ErrorAction SilentlyContinue)) { exit 0 } }
+# Com o app minimizado, o Windows 11 pode desacelerar os processos dele (modo de eficiência) e a
+# captura do microfone para de chegar. O reconhecedor sai dessa economia e roda com prioridade alta.
+try {
+  $sig = '[StructLayout(LayoutKind.Sequential)] public struct PPTS { public uint Version; public uint ControlMask; public uint StateMask; } [DllImport("kernel32.dll")] public static extern bool SetProcessInformation(IntPtr h, int cls, ref PPTS info, uint size); [DllImport("kernel32.dll")] public static extern IntPtr GetCurrentProcess();'
+  Add-Type -Namespace CwuVoice -Name Native -MemberDefinition $sig
+  $pt = New-Object CwuVoice.Native+PPTS
+  $pt.Version = 1; $pt.ControlMask = 5; $pt.StateMask = 0
+  $null = [CwuVoice.Native]::SetProcessInformation([CwuVoice.Native]::GetCurrentProcess(), 4, [ref]$pt, 12)
+  [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'AboveNormal'
+} catch {}
 try {
   Add-Type -AssemblyName System.Runtime.WindowsRuntime
   $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1' } | Select-Object -First 1
-  function Await($op, [Type]$type) { $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); $t.Wait(-1) | Out-Null; $t.Result }
+  function Await($op, [Type]$type) { $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); while (-not $t.Wait(500)) { Test-Watch }; $t.Result }
   $null = [Windows.Media.SpeechRecognition.SpeechRecognizer, Windows.Media.SpeechRecognition, ContentType = WindowsRuntime]
   $null = [Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
   $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
@@ -42,25 +100,137 @@ try {
   $comp = Await ($rec.CompileConstraintsAsync()) ([Windows.Media.SpeechRecognition.SpeechRecognitionCompilationResult])
   if ([string]$comp.Status -ne 'Success') { Out-Voice @{ type = 'error'; code = 'language'; message = [string]$comp.Status }; exit 2 }
   $rec.Timeouts.InitialSilenceTimeout = [TimeSpan]::FromSeconds(30)
-  $rec.Timeouts.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(700)
-  Out-Voice @{ type = 'ready' }
+  $rec.Timeouts.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(600)
+  $script:lastOdd = $null
+  function Send-Result($r) {
+    $st = [string]$r.Status
+    if ($st -ne 'Success' -and $st -ne 'TimeoutExceeded' -and $st -ne 'UserCanceled') {
+      # Situação fora do normal (microfone indisponível, áudio ruim…): avisa uma vez por minuto
+      if (-not $script:lastOdd -or ((Get-Date) - $script:lastOdd).TotalSeconds -gt 60) { $script:lastOdd = Get-Date; Out-Voice @{ type = 'status'; status = $st } }
+      return
+    }
+    if (-not $r.Text) { return }
+    $tag = ''
+    try { $props = $r.SemanticInterpretation.Properties; if ($props.ContainsKey('cmd')) { $tag = [string]($props['cmd'] | Select-Object -First 1) } } catch {}
+    Out-Voice @{ type = 'heard'; text = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($r.Text)); tag = $tag; confidence = [string]$r.Confidence }
+  }
+  # Escuta contínua: o Windows separa as frases sozinho, sem o intervalo entre uma escuta e outra em
+  # que o começo da próxima frase se perdia. Se não der, usa a escuta frase a frase.
+  $continuous = $false
+  try {
+    $asAction = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' } | Select-Object -First 1
+    # O PowerShell 5.1 não assina eventos do WinRT: um ajudante em C#, compilado aqui, recebe os
+    # eventos da escuta contínua e os põe numa fila que este laço lê
+    $fw = [Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
+    $cp = New-Object System.CodeDom.Compiler.CompilerParameters
+    foreach ($ref in @((Join-Path $fw 'System.Runtime.dll'), (Join-Path $fw 'System.Runtime.WindowsRuntime.dll'), (Join-Path $fw 'System.Threading.Tasks.dll'), (Join-Path $fw 'System.Runtime.InteropServices.WindowsRuntime.dll'), (Join-Path $env:windir 'System32/WinMetadata/Windows.Media.winmd'), (Join-Path $env:windir 'System32/WinMetadata/Windows.Foundation.winmd'), 'System.dll', 'System.Core.dll')) { [void]$cp.ReferencedAssemblies.Add($ref) }
+    $cp.GenerateInMemory = $true
+    $cs = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${LISTENER_CS}'))
+    $built = (New-Object Microsoft.CSharp.CSharpCodeProvider).CompileAssemblyFromSource($cp, $cs)
+    if ($built.Errors.HasErrors) { throw 'listener' }
+    $listener = New-Object CwuVoiceListener
+    $listener.Attach($rec)
+    $session = $rec.ContinuousRecognitionSession
+    $session.AutoStopSilenceTimeout = [TimeSpan]::FromHours(12)
+    $asAction.Invoke($null, @($session.StartAsync())).Wait(-1) | Out-Null
+    $continuous = $true
+  } catch { $continuous = $false }
+  Out-Voice @{ type = 'ready'; mode = $(if ($continuous) { 'continuous' } else { 'single' }) }
+  if ($continuous) {
+    while ($true) {
+      $e = $listener.Next(1000)
+      Test-Watch
+      if (-not $e) { continue }
+      if ($e[0] -eq 'done') {
+        # A sessão parou (silêncio longo, troca de microfone…): avisa se foi problema e volta a ouvir
+        $st = [string]$e[1]
+        if ($st -ne 'Success' -and $st -ne 'TimeoutExceeded' -and $st -ne 'UserCanceled') { Out-Voice @{ type = 'status'; status = $st } }
+        Start-Sleep -Milliseconds 300
+        try { $asAction.Invoke($null, @($session.StartAsync())).Wait(-1) | Out-Null }
+        catch { Out-Voice @{ type = 'status'; status = 'restart: ' + (Get-Inner $_.Exception) }; break }
+        continue
+      }
+      Send-Result $e[1]
+    }
+  }
   while ($true) {
     $r = Await ($rec.RecognizeAsync()) ([Windows.Media.SpeechRecognition.SpeechRecognitionResult])
-    $conf = [string]$r.Confidence
-    if ([string]$r.Status -eq 'Success' -and $r.Text -and ($conf -eq 'High' -or $conf -eq 'Medium')) {
-      $tag = ''
-      try { $props = $r.SemanticInterpretation.Properties; if ($props.ContainsKey('cmd')) { $tag = [string]($props['cmd'] | Select-Object -First 1) } } catch {}
-      Out-Voice @{ type = 'heard'; text = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($r.Text)); tag = $tag; confidence = $conf }
-    }
+    if ([string]$r.Status -ne 'Success' -and [string]$r.Status -ne 'TimeoutExceeded') { Start-Sleep -Milliseconds 300 }
+    Send-Result $r
   }
 } catch {
   $m = $_.Exception.ToString()
   $code = if ($m -match 'Access is denied|acesso negado|0x80070005|UnauthorizedAccess') { 'microphone' } else { 'failed' }
-  Out-Voice @{ type = 'error'; code = $code; message = $_.Exception.Message }
+  Out-Voice @{ type = 'error'; code = $code; message = (Get-Inner $_.Exception) }
   exit 1
 }
 
 `; // a linha em branco no fim faz o PowerShell (lendo pelo stdin) executar o bloco try
+}
+
+// O reconhecimento de fala do Windows não funciona em processo de administrador ("Internal Speech
+// Error"). Com o app elevado, este lançador (elevado) cria uma tarefa agendada que roda o reconhecedor
+// como usuário comum, sem janela, e repassa para o app as linhas que ele grava no arquivo.
+function elevatedLauncherScript(recognizerFile, outFile, recognizerSource) {
+  const b = (s) => Buffer.from(s, 'utf8').toString('base64');
+  const name = `CWU-App-Voice-${process.pid}`;
+  return `
+$ErrorActionPreference = 'Stop'
+function Dec($s) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s)) }
+$ps1 = Dec '${b(recognizerFile)}'
+$out = Dec '${b(outFile)}'
+try {
+  $src = (Dec '${b(recognizerSource)}').Replace('${WATCH_PID}', [string]$PID)
+  [IO.File]::WriteAllText($ps1, $src, (New-Object Text.UTF8Encoding $true))
+  [IO.File]::WriteAllText($out, '')
+  $a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument ('--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $ps1 + '"')
+  $pr = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
+  $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances Parallel
+  Register-ScheduledTask -TaskName '${name}' -Action $a -Principal $pr -Settings $set -Force | Out-Null
+  Start-ScheduledTask -TaskName '${name}'
+  Start-Sleep -Milliseconds 1500
+  Unregister-ScheduledTask -TaskName '${name}' -Confirm:$false
+} catch {
+  [Console]::Out.WriteLine('@@VOICE@@' + (@{ type = 'error'; code = 'failed'; message = $_.Exception.Message } | ConvertTo-Json -Compress)); exit 1
+}
+$sr = New-Object IO.StreamReader([IO.File]::Open($out, 'Open', 'Read', 'ReadWrite, Delete'), [Text.Encoding]::UTF8)
+$pending = ''
+$recPid = $null
+$started = Get-Date
+$lastCheck = Get-Date
+while ($true) {
+  $chunk = $sr.ReadToEnd()
+  if ($chunk) {
+    $pending += $chunk
+    $parts = $pending -split [string][char]10
+    $pending = $parts[-1]
+    foreach ($l in $parts[0..($parts.Count - 2)]) {
+      if ($l -match '"type":"pid"' -and $l -match '"pid":([0-9]+)') { $recPid = [int]$Matches[1]; continue }
+      [Console]::Out.WriteLine($l.TrimEnd()); [Console]::Out.Flush()
+    }
+  }
+  # O reconhecedor parou sem avisar (ou nem começou): avisa o app, que liga de novo
+  if (((Get-Date) - $lastCheck).TotalSeconds -ge 2) {
+    $lastCheck = Get-Date
+    $dead = if ($recPid) { -not (Get-Process -Id $recPid -ErrorAction SilentlyContinue) } else { ((Get-Date) - $started).TotalSeconds -gt 25 }
+    if ($dead) {
+      [Console]::Out.WriteLine('@@VOICE@@' + (@{ type = 'lost' } | ConvertTo-Json -Compress)); [Console]::Out.Flush()
+      exit 3
+    }
+  }
+  Start-Sleep -Milliseconds 120
+}
+
+`;
+}
+
+let elevatedCache = null;
+function isElevated() {
+  if (elevatedCache === null) {
+    try { elevatedCache = require('child_process').spawnSync('net', ['session'], { windowsHide: true, stdio: 'ignore' }).status === 0; }
+    catch (e) { elevatedCache = false; }
+  }
+  return elevatedCache;
 }
 
 const ERRORS = {
@@ -82,7 +252,7 @@ class VoiceService extends EventEmitter {
   }
 
   snapshot() {
-    return { supported: process.platform === 'win32', status: this.status, error: this.error, last: this.last, wake: 'Ei app', uiSeq: this.uiSeq };
+    return { supported: process.platform === 'win32', status: this.status, error: this.error, last: this.last, wake: 'Ei app, Ei CWU ou Ei Chico', uiSeq: this.uiSeq };
   }
 
   setStatus(status, error = null) {
@@ -104,7 +274,8 @@ class VoiceService extends EventEmitter {
   }
 
   grammarFile() {
-    const file = path.join(os.tmpdir(), `cwu-voice-${process.pid}.grxml`);
+    this.session = (this.session || 0) + 1;
+    const file = path.join(os.tmpdir(), `cwu-voice-${process.pid}-${this.session}.grxml`);
     fs.writeFileSync(file, intents.buildGrammar(LANGUAGE), 'utf8');
     return file;
   }
@@ -112,7 +283,10 @@ class VoiceService extends EventEmitter {
   start() {
     if (process.platform !== 'win32') return this.snapshot();
     if (this.child) return this.snapshot();
+    this.wanted = true;
+    this.errorCode = null;
     this.setStatus('starting');
+    logHeard({ event: 'start', elevated: isElevated() });
     let grammar;
     try { grammar = this.grammarFile(); } catch (e) { this.setStatus('error', ERRORS.failed); return this.snapshot(); }
     const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', '-'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -121,17 +295,45 @@ class VoiceService extends EventEmitter {
     child.stdout.on('data', (chunk) => this.onData(chunk));
     child.stderr.on('data', () => {});
     child.on('error', () => { if (this.child === child) { this.child = null; this.setStatus('error', ERRORS.failed); } });
-    child.on('exit', () => {
-      try { fs.unlinkSync(grammar); } catch (e) {}
+    const temp = [grammar];
+    child.on('exit', (code) => {
+      logHeard({ event: 'exit', code, expected: this.child !== child });
+      // O reconhecedor (tarefa agendada) leva até meio segundo para notar e soltar os arquivos
+      const clean = () => temp.forEach(f => { try { fs.unlinkSync(f); } catch (e) {} });
+      clean();
+      setTimeout(clean, 2000).unref();
       if (this.child !== child) return;
       this.child = null;
-      if (this.status !== 'error') this.setStatus('off');
+      // Parou sozinho (não foi o usuário): liga de novo, até 5 vezes em 2 minutos. Microfone bloqueado
+      // ou falta do idioma não se resolvem assim: aí mostra o erro.
+      const now = Date.now();
+      this.restarts = (this.restarts || []).filter(t => now - t < 120000);
+      const fixable = this.errorCode !== 'microphone' && this.errorCode !== 'language';
+      if (this.wanted && fixable && this.restarts.length < 5) {
+        this.restarts.push(now);
+        logHeard({ event: 'restart', reason: this.errorCode || `exit ${code}` });
+        this.setStatus('starting');
+        setTimeout(() => { if (this.wanted && !this.child) this.start(); }, 1000);
+        return;
+      }
+      if (this.errorCode) this.setStatus('error', ERRORS[this.errorCode] || ERRORS.failed);
+      else this.setStatus('off');
+      this.wanted = false;
     });
-    child.stdin.end(recognizerScript(grammar));
+    if (isElevated()) {
+      const base = grammar.replace(/\.grxml$/, '');
+      const outFile = `${base}.out`;
+      const ps1 = `${base}.ps1`;
+      temp.push(outFile, ps1);
+      child.stdin.end(elevatedLauncherScript(ps1, outFile, recognizerScript(grammar, { outFile, watchPid: WATCH_PID })));
+    } else {
+      child.stdin.end(recognizerScript(grammar));
+    }
     return this.snapshot();
   }
 
   stop() {
+    this.wanted = false;
     const child = this.child;
     this.child = null;
     if (child) { try { child.kill(); } catch (e) {} }
@@ -140,7 +342,7 @@ class VoiceService extends EventEmitter {
   }
 
   toggle() {
-    return this.child ? this.stop() : this.start();
+    return (this.child || this.wanted) ? this.stop() : this.start();
   }
 
   onData(chunk) {
@@ -152,26 +354,47 @@ class VoiceService extends EventEmitter {
       if (at < 0) continue;
       let msg;
       try { msg = JSON.parse(line.slice(at + 9)); } catch (e) { continue; }
-      if (msg.type === 'ready') this.setStatus('listening');
-      else if (msg.type === 'error') this.setStatus('error', ERRORS[msg.code] || ERRORS.failed);
+      if (msg.type === 'ready') { this.setStatus('listening'); logHeard({ event: 'ready', mode: msg.mode || null }); }
+      else if (msg.type === 'status') logHeard({ event: 'status', status: msg.status });
+      else if (msg.type === 'error') {
+        // Quem decide se liga de novo ou mostra o erro é a saída do processo (logo depois)
+        this.errorCode = msg.code || 'failed';
+        logHeard({ event: 'error', code: msg.code, message: msg.message });
+      }
+      else if (msg.type === 'lost') logHeard({ event: 'lost' });
       else if (msg.type === 'heard') {
         let text = '';
         try { text = Buffer.from(String(msg.text || ''), 'base64').toString('utf8'); } catch (e) {}
-        this.onHeard({ text, tag: msg.tag });
+        this.onHeard({ text, tag: msg.tag, confidence: msg.confidence });
       }
     }
   }
 
-  async onHeard({ text, tag }) {
-    const cmd = resolveCommand({ text, tag });
-    if (!cmd) return;
+  async onHeard({ text, tag, confidence }) {
+    // O texto (que começa com "Ei app/CWU/Chico" e tem as palavras de um comando) vale mesmo com
+    // confiança baixa: o Windows marca "baixa" muita frase certa por causa dos coringas da gramática.
+    // Só a etiqueta da gramática, sem o texto confirmar, exige confiança média ou alta.
+    const sure = !confidence || confidence === 'High' || confidence === 'Medium';
+    const cmd = intents.parseIntent(text) || (sure ? intents.fromTag(tag) : null);
+    // Chamou o app ("Ei app…") mas não deu para entender o comando: pede para repetir
+    const missed = !cmd && (tag === intents.UNKNOWN || intents.hasWake(text));
+    logHeard({ text, tag, confidence: confidence || null, command: cmd ? `${cmd.id}${cmd.arg ? '|' + cmd.arg : ''}` : (missed ? 'nao-entendi' : null) });
+    if (!cmd) {
+      if (missed) {
+        const reply = 'Desculpa, não entendi. Pode repetir?';
+        this.last = { phrase: String(text || '').replace(/\.\.\./g, '…').trim(), command: null, reply, ok: false, at: new Date().toISOString() };
+        this.emit('state', this.snapshot());
+        db.events.emit('voice-feedback', { text: reply, ok: false, short: reply });
+      }
+      return;
+    }
     const phrase = String(text || '').replace(/\.\.\./g, '…').trim();
     let result;
     try { result = await require('./voiceCommands').run(cmd, this); }
     catch (e) { result = { ok: false, reply: 'Não consegui executar o comando.' }; }
     this.last = { phrase, command: cmd.id, reply: result.reply, ok: result.ok, at: new Date().toISOString() };
     this.emit('state', this.snapshot());
-    db.events.emit('voice-feedback', { text: result.reply, ok: result.ok });
+    db.events.emit('voice-feedback', { text: result.reply, ok: result.ok, sound: result.sound || null });
   }
 }
 
@@ -180,5 +403,6 @@ process.on('exit', () => { if (instance.child) { try { instance.child.kill(); } 
 module.exports = instance;
 module.exports.VoiceService = VoiceService;
 module.exports.recognizerScript = recognizerScript;
+module.exports.elevatedLauncherScript = elevatedLauncherScript;
 module.exports.resolveCommand = resolveCommand;
 module.exports.parseCommand = intents.parseIntent;

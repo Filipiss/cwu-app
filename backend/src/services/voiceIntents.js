@@ -7,7 +7,13 @@
 //   1. a gramática SRGS do reconhecedor do Windows (com coringas GARBAGE entre as palavras), sem internet;
 //   2. o interpretador parseIntent(), que lê o texto reconhecido (e é usado nos testes).
 
-const WAKE = ['ei app', 'hey app', 'ei aplicativo', 'oi app'];
+const UNKNOWN = 'unknown|';
+// Palavras de ativação: "Ei app", "Ei CWU" (falado como sigla) e "Ei Chico"
+const WAKE = [
+  'ei app', 'hey app', 'oi app', 'ei aplicativo',
+  'ei cwu', 'hey cwu', 'oi cwu', 'ei c w u', 'hey c w u', 'ei cê dáblio u', 'ei cê dábliu u', 'hey cê dáblio u',
+  'ei chico', 'hey chico', 'oi chico', 'ô chico', 'e aí chico'
+];
 
 // Sinônimos de cada palavra-chave (verbos no infinitivo, no imperativo e na 3ª pessoa)
 const V = {
@@ -75,23 +81,43 @@ const V = {
   pageSofts: ['programas', 'softwares', 'aplicativos', 'pós formatação'],
   pageBoost: ['boost'],
   pageCompetitive: ['competitivo', 'modo competitivo'],
-  pagePerf: ['performance', 'monitor', 'desempenho'],
+  pagePerf: ['performance', 'desempenho'],
+  pageMonitor: ['monitor', 'monitoramento', 'monitor de desempenho'],
+  pageTweaks: ['ajustes do windows', 'ajustes', 'aba de ajustes'],
+  pageRam: ['memória ram', 'memória', 'aba de memória'],
+  pagePriority: ['prioridade', 'prioridade de processos', 'prioridades'],
   pageDisks: ['discos', 'aba de discos'],
   pageStartup: ['inicialização', 'programas da inicialização'],
-  pageLogs: ['logs', 'registros', 'erros', 'telas azuis'],
+  pageLogs: ['logs', 'registros'],
+  pageWinErrors: ['erros', 'erros do windows', 'telas azuis'],
+  pageAppHistory: ['histórico', 'histórico do app', 'histórico do cwu'],
   pageSecurity: ['segurança', 'processos suspeitos'],
-  pageSettings: ['configurações', 'preferências'],
+  pageSettings: ['configurações', 'opções'],
+  pagePrefs: ['preferências'],
+  pageThemes: ['temas', 'aba de temas'],
+  pageOverlaySettings: ['configurações da sobreposição', 'ajustes da sobreposição', 'opções da sobreposição'],
   pageVersions: ['novas versões', 'versões', 'histórico de versões'],
   pageAccount: ['conta', 'minha conta', 'perfil'],
   pageAssistant: ['assistente', 'chat', 'inteligência artificial'],
   app: ['app', 'aplicativo', 'janela', 'cwu'],
-  minimize: ['minimizar', 'minimize', 'minimiza', 'esconder', 'esconda', 'esconde', 'fechar a janela', 'feche a janela'],
+  minimize: ['minimizar', 'minimize', 'minimiza', 'esconder', 'esconda', 'esconde'],
+  maximize: ['maximizar', 'maximize', 'maximiza'],
+  fullscreen: ['tela cheia', 'tela inteira', 'maximizado', 'maximizada'],
+  restoreSize: ['tamanho normal', 'desmaximizar', 'desmaximize', 'desmaximiza', 'restaurar o tamanho', 'restaure o tamanho', 'restaura o tamanho'],
+  bring: ['trazer', 'traga', 'traz', 'trazer de volta', 'traga de volta', 'traz de volta'],
+  close: ['fechar', 'feche', 'fecha'],
+  quit: ['sair do', 'saia do', 'sai do', 'encerrar', 'encerre', 'encerra', 'finalizar', 'finalize', 'finaliza'],
+  tab: ['aba', 'página', 'tela', 'seção'],
+  next: ['próxima', 'próximo', 'seguinte', 'avançar', 'avance', 'avança'],
+  prev: ['anterior'],
+  back: ['voltar', 'volte', 'volta', 'retornar', 'retorne', 'retorna'],
   usage: ['uso', 'usando', 'consumo', 'porcentagem', 'ocupada', 'ocupado'],
   query: ['qual', 'quanto', 'quantos', 'quantas', 'me diga', 'me fala', 'fala', 'diga', 'como está', 'como tá'],
   free: ['livre', 'livres', 'sobrando', 'disponível'],
   space: ['espaço', 'disco', 'armazenamento', 'gigas'],
   stop: ['parar', 'pare', 'para', 'desligar', 'desligue', 'desliga', 'desativar', 'desative'],
   listen: ['de ouvir', 'ouvir', 'a escuta', 'escutar', 'comandos de voz', 'comando de voz', 'microfone'],
+  ping: ['me escuta', 'me ouve', 'me escutando', 'me ouvindo', 'está aí', 'tá aí', 'está ai', 'tá ai', 'está ouvindo', 'tá ouvindo', 'está escutando', 'tá escutando', 'consegue me ouvir', 'consegue me escutar', 'pode me ouvir', 'funcionando', 'alô', 'teste', 'testando'],
   help: ['ajuda', 'me ajuda', 'o que você faz', 'quais comandos', 'lista de comandos']
 };
 
@@ -107,10 +133,14 @@ const OVERLAY_ITEMS = [
 
 const TWEAKS = [['game_mode', 'gameMode'], ['game_dvr', 'gameDvr'], ['hags', 'hags'], ['sysmain', 'sysmain'], ['fast_startup', 'fastStartup'], ['windowed_opt', 'windowedOpt']];
 
+// Em empate (mesmo número de palavras-chave) vale a ordem: o mais específico vem antes
+// ("configurações da sobreposição" antes de "configurações", "histórico de versões" antes de "histórico")
 const PAGES = [
   ['specs', 'pageSpecs'], ['scan', 'pageDrivers'], ['softs', 'pageSofts'], ['boost', 'pageBoost'], ['competitive', 'pageCompetitive'],
-  ['perf', 'pagePerf'], ['disks', 'pageDisks'], ['startup', 'pageStartup'], ['logs', 'pageLogs'], ['security', 'pageSecurity'],
-  ['settings', 'pageSettings'], ['versions', 'pageVersions'], ['account', 'pageAccount'], ['assistant', 'pageAssistant']
+  ['priority', 'pagePriority'], ['perf', 'pagePerf'], ['monitor', 'pageMonitor'], ['tweaks', 'pageTweaks'], ['ram', 'pageRam'],
+  ['disks', 'pageDisks'], ['startup', 'pageStartup'], ['versions', 'pageVersions'], ['win_errors', 'pageWinErrors'],
+  ['app_history', 'pageAppHistory'], ['logs', 'pageLogs'], ['security', 'pageSecurity'], ['overlay_settings', 'pageOverlaySettings'],
+  ['themes', 'pageThemes'], ['prefs', 'pagePrefs'], ['settings', 'pageSettings'], ['account', 'pageAccount'], ['assistant', 'pageAssistant']
 ];
 
 // Cada intenção: { id, arg, seqs: [[palavra-chave, ...], ...] } — qualquer uma das sequências vale
@@ -119,7 +149,7 @@ const add = (id, arg, ...seqs) => INTENTS.push({ id, arg: arg === undefined ? nu
 
 // --- Sobreposição
 add('overlay_on', null, ['on', 'overlay']);
-add('overlay_off', null, ['off', 'overlay']);
+add('overlay_off', null, ['off', 'overlay'], ['close', 'overlay']);
 for (const [pos, h, v] of POSITIONS) add('overlay_position', pos, ['overlay', h, v], ['overlay', v, h], [h, v, 'overlay'], [v, h, 'overlay']);
 add('overlay_bigger', null, ['bigger', 'overlay'], ['overlay', 'bigger']);
 add('overlay_smaller', null, ['smaller', 'overlay'], ['overlay', 'smaller']);
@@ -168,8 +198,16 @@ add('theme', 'indigo', ['theme', 'indigo']);
 add('language', 'pt-BR', ['language', 'portuguese']);
 add('language', 'en-US', ['language', 'english']);
 for (const [page, word] of PAGES) add('navigate', page, ['open', word]);
-add('open_app', null, ['open', 'app']);
-add('hide_app', null, ['minimize', 'app']);
+// "Maximizar" traz o app de volta para a tela; maximizado de verdade só com "tela cheia"
+add('open_app', null, ['open', 'app'], ['on', 'app'], ['bring', 'app'], ['back', 'app'], ['maximize', 'app'], ['maximize']);
+add('hide_app', null, ['minimize', 'app'], ['minimize']);
+add('window_maximize', null, ['fullscreen', 'app'], ['app', 'fullscreen'], ['fullscreen']);
+add('window_restore', null, ['restoreSize'], ['restore', 'app']);
+add('window_close', null, ['close', 'app'], ['close']);
+add('app_quit', null, ['quit', 'app'], ['quit']);
+add('tab_next', null, ['next', 'tab'], ['tab', 'next'], ['open', 'next']);
+add('tab_prev', null, ['prev', 'tab'], ['tab', 'prev'], ['back', 'tab'], ['open', 'prev']);
+add('tab_back', null, ['back']);
 
 // --- Perguntas (o app responde falando)
 add('info_cpu_temp', null, ['temperature', 'cpu']);
@@ -183,6 +221,7 @@ add('info_disk_free', null, ['space', 'free'], ['free', 'space']);
 // --- Voz
 add('voice_off', null, ['stop', 'listen']);
 add('help', null, ['help']);
+add('ping', null, ['ping']);
 
 // ---------------------------------------------------------------------------
 const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
@@ -210,6 +249,12 @@ function findSlot(tokens, from, key) {
  * Exige a palavra de ativação no começo; entre as palavras-chave pode vir qualquer coisa.
  * Se mais de um comando servir, ganha o mais específico (mais palavras-chave).
  */
+/** A frase começa com a palavra de ativação ("Ei app")? (pura) */
+function hasWake(text) {
+  const tokens = tok(text);
+  return WAKE_TOK.some(w => w.every((x, i) => tokens[i] === x));
+}
+
 function parseIntent(text) {
   let tokens = tok(text);
   const wake = WAKE_TOK.find(w => w.every((x, i) => tokens[i] === x));
@@ -253,6 +298,9 @@ function buildGrammar(lang = 'pt-BR') {
       alts.push(`<item>${G}${seq.map(k => `<ruleref uri="#s_${k}"/>${G}`).join('')}<tag>out.cmd="${xml(tag)}";</tag></item>`);
     }
   }
+  // "Ei app" seguido de qualquer outra coisa: o app responde que não entendeu. Peso baixo para o
+  // reconhecedor só escolher este caminho quando nenhum comando servir.
+  alts.push(`<item weight="0.05">${G}<tag>out.cmd="${UNKNOWN}";</tag></item>`);
   return `<?xml version="1.0" encoding="utf-8"?>
 <grammar version="1.0" xml:lang="${lang}" root="cwu" tag-format="semantics/1.0" xmlns="http://www.w3.org/2001/06/grammar">
   <rule id="cwu" scope="public">
@@ -274,4 +322,4 @@ function fromTag(tag) {
   return intent ? { id: intent.id, arg: intent.arg } : null;
 }
 
-module.exports = { WAKE, V, INTENTS, POSITIONS, OVERLAY_ITEMS, TWEAKS, PAGES, parseIntent, buildGrammar, fromTag, norm };
+module.exports = { UNKNOWN, hasWake, WAKE, V, INTENTS, POSITIONS, OVERLAY_ITEMS, TWEAKS, PAGES, parseIntent, buildGrammar, fromTag, norm };

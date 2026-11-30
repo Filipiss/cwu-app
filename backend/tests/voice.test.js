@@ -104,7 +104,12 @@ test('voz: cobre as funções do app', () => {
     'ei app qual o fps': 'info_fps',
     'ei app quanto espaço livre tem no disco': 'info_disk_free',
     'ei app pare de ouvir': 'voice_off',
-    'ei app ajuda': 'help'
+    'ei app ajuda': 'help',
+    'ei app você me escuta': 'ping',
+    'ei app tá me ouvindo': 'ping',
+    'ei app está aí': 'ping',
+    'ei app consegue me ouvir': 'ping',
+    'ei app teste': 'ping'
   };
   for (const [t, id] of Object.entries(cases)) assert.equal(P(t)?.id, id, t);
 });
@@ -122,7 +127,8 @@ test('voz: toda intenção tem execução e a gramática gerada tem todas as pal
   const g = intents.buildGrammar();
   assert.match(g, /<ruleref special="GARBAGE"\/>/);
   assert.match(g, /xml:lang="pt-BR"/);
-  assert.equal((g.match(/<tag>out\.cmd="/g) || []).length, intents.INTENTS.reduce((n, i) => n + i.seqs.length, 0));
+  assert.equal((g.match(/<tag>out\.cmd="/g) || []).length, intents.INTENTS.reduce((n, i) => n + i.seqs.length, 0) + 1); // + o caminho "não entendi"
+  assert.match(g, /weight="0.05"><ruleref special="GARBAGE"\/><tag>out\.cmd="unknown\|";/);
   for (const it of intents.INTENTS) assert.deepEqual(intents.fromTag(`${it.id}|${it.arg || ''}`), { id: it.id, arg: it.arg });
 });
 
@@ -130,6 +136,8 @@ test('voz: etiqueta da gramática tem prioridade; sem ela, o texto é interpreta
   assert.deepEqual(voice.resolveCommand({ tag: 'overlay_position|top-right', text: 'qualquer coisa' }), { id: 'overlay_position', arg: 'top-right' });
   assert.deepEqual(voice.resolveCommand({ tag: '', text: 'ei app ... sobreposição ... esquerda ... baixo' }), { id: 'overlay_position', arg: 'bottom-left' });
   assert.equal(voice.resolveCommand({ tag: 'inexistente|x', text: 'nada' }), null);
+  // o texto ganha da etiqueta: o reconhecedor pode ter seguido o caminho menos específico
+  assert.deepEqual(voice.resolveCommand({ tag: 'boost|', text: 'ei app abrir o boost' }), { id: 'navigate', arg: 'boost' });
 });
 
 test('voz: o script do reconhecedor carrega a gramática e termina com linha em branco', () => {
@@ -176,4 +184,154 @@ test('voz: tamanho e transparência da sobreposição ficam nos limites', async 
   } finally {
     db.updateSettings(saved);
   }
+});
+
+test('voz: com o app como administrador, o reconhecedor roda como usuário comum por tarefa agendada', () => {
+  const rec = voice.recognizerScript('C:\Temp\g.grxml', { outFile: "C:\Temp\o 'x'.out", watchPid: '__CWU_WATCH_PID__' });
+  assert.match(rec, /AppendAllText/);
+  assert.match(rec, /\$watchPid = '__CWU_WATCH_PID__'/);
+  assert.ok(!rec.includes("'x'"), 'caminho vai em base64');
+  const launcher = voice.elevatedLauncherScript('C:\Temp\r.ps1', 'C:\Temp\o.out', rec);
+  assert.match(launcher, /-RunLevel Limited/);
+  assert.match(launcher, /Replace\('__CWU_WATCH_PID__', \[string\]\$PID\)/);
+  assert.match(launcher, /Unregister-ScheduledTask/);
+  assert.ok(/\}\r?\n\r?\n$/.test(launcher), 'linha em branco no fim (stdin)');
+});
+
+test('voz: "Ei app" com algo que não é comando pede para repetir; sem "Ei app" fica calado', async () => {
+  const said = [];
+  const onFeedback = (f) => said.push(f.text);
+  db.events.on('voice-feedback', onFeedback);
+  try {
+    await voice.onHeard({ text: 'ei app faça um bolo de cenoura', tag: '', confidence: 'Medium' });
+    await voice.onHeard({ text: 'ei app ...', tag: 'unknown|', confidence: 'Low' });
+    await voice.onHeard({ text: 'conversa qualquer', tag: '', confidence: 'Medium' });
+    assert.deepEqual(said, ['Desculpa, não entendi. Pode repetir?', 'Desculpa, não entendi. Pode repetir?']);
+  } finally {
+    db.events.off('voice-feedback', onFeedback);
+  }
+});
+
+test('voz: janela do app (fechar fica nos ícones ocultos; encerrar sai de vez)', () => {
+  const cases = {
+    'ei app minimiza': 'hide_app',
+    'ei app minimizar o aplicativo': 'hide_app',
+    'ei app maximiza a janela': 'open_app',
+    'ei app maximize o app': 'open_app',
+    'ei app deixa em tela cheia': 'window_maximize',
+    'ei app deixe o app em tela cheia': 'window_maximize',
+    'ei app coloca o aplicativo em tela inteira': 'window_maximize',
+    'ei app volta o tamanho normal': 'window_restore',
+    'ei app fecha o app': 'window_close',
+    'ei app fechar': 'window_close',
+    'ei app encerra o app': 'app_quit',
+    'ei app sair do aplicativo': 'app_quit',
+    'ei app fecha a sobreposição': 'overlay_off',
+    'ei app abre o app': 'open_app',
+    'ei app mostra o aplicativo': 'open_app',
+    'ei app traz a janela de volta': 'open_app',
+    'ei app volta o app': 'open_app'
+  };
+  for (const [t, id] of Object.entries(cases)) assert.equal(P(t)?.id, id, t);
+});
+
+test('voz: navegar pelas abas e seções', () => {
+  const nav = {
+    'ei app abre a memória ram': 'ram',
+    'ei app vai para os ajustes do windows': 'tweaks',
+    'ei app abre a prioridade de processos': 'priority',
+    'ei app abre o monitor': 'monitor',
+    'ei app abrir os erros do windows': 'win_errors',
+    'ei app abre o histórico do app': 'app_history',
+    'ei app abre o histórico de versões': 'versions',
+    'ei app abre as configurações da sobreposição': 'overlay_settings',
+    'ei app abre as configurações': 'settings',
+    'ei app abre as preferências': 'prefs',
+    'ei app abre os temas': 'themes',
+    'ei app vai para os logs': 'logs'
+  };
+  for (const [t, page] of Object.entries(nav)) assert.deepEqual(P(t), { id: 'navigate', arg: page }, t);
+  assert.equal(P('ei app próxima aba')?.id, 'tab_next');
+  assert.equal(P('ei app vai para a aba seguinte')?.id, 'tab_next');
+  assert.equal(P('ei app aba anterior')?.id, 'tab_prev');
+  assert.equal(P('ei app voltar')?.id, 'tab_back');
+  assert.equal(P('ei app volta o plano de energia')?.id, 'power_restore');
+  // toda página da voz tem destino na tela
+  for (const [page] of intents.PAGES) assert.ok(commands.PAGE_TARGETS[page], page);
+});
+
+test('voz: alertas sonoros são gerados pelo app (WAV válido, um som diferente para cada situação)', () => {
+  const sounds = require('../src/utils/sounds');
+  assert.deepEqual(Object.keys(sounds.SOUNDS).sort(), ['error', 'listening', 'off', 'ok', 'on']);
+  const wavs = Object.values(sounds.SOUNDS).map(seg => sounds.toneWav(seg));
+  for (const w of wavs) {
+    assert.equal(w.toString('ascii', 0, 4), 'RIFF');
+    assert.equal(w.readUInt32LE(40), w.length - 44);
+    assert.ok(w.length > 44 + 2000, 'tem áudio');
+  }
+  assert.equal(new Set(wavs.map(w => w.toString('base64'))).size, wavs.length, 'sons distintos');
+  // Um processo de áudio sempre pronto: um caminho por linha
+  const tts = require('../src/utils/tts');
+  assert.ok(tts.requestLine('C:/x/a.wav').endsWith('\n'));
+  assert.match(tts.workerScript(), /\$player\.Stop\(\)/, 'som novo interrompe o anterior');
+  assert.doesNotMatch(tts.workerScript(), /System\.Speech|SpeechSynthesis/, 'sem vozes do Windows');
+});
+
+test('voz: pacote de vozes (Piper) — sem ele o app não fala; arquivos e textos', () => {
+  const pack = require('../src/services/voicePack');
+  assert.equal(pack.ENGINE.url, 'https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip');
+  const faber = pack.VOICES.find(v => v.id === 'faber');
+  assert.equal(pack.voiceFiles(faber).url, 'https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx');
+  assert.equal(pack.speakable('A CPU está a 54 °C\ne 30% de uso.'), 'A cê pê u está a 54 graus e 30 por cento de uso.');
+  if (!pack.status().installed) {
+    assert.equal(require('../src/utils/tts').canSpeak(), false);
+    assert.equal(pack.activeVoice(), null);
+  }
+});
+
+test('voz: "você me escuta?" e "pare de ouvir" pedem os alertas próprios', async () => {
+  assert.equal((await commands.run({ id: 'ping' }, voice)).sound, 'listening');
+  const r = await commands.run({ id: 'voice_off' }, { stop() {} });
+  assert.equal(r.sound, 'off');
+});
+
+test('voz: escuta contínua (sem buracos entre as frases), com a escuta frase a frase de reserva', () => {
+  const script = voice.recognizerScript('C:\Temp\g.grxml');
+  assert.match(script, /ContinuousRecognitionSession/);
+  assert.match(script, /CompileAssemblyFromSource/);
+  assert.match(script, /RecognizeAsync\(\)/, 'reserva frase a frase');
+  assert.match(script, /PriorityClass = 'AboveNormal'/);
+});
+
+test('voz: chama por "Ei app", "Ei CWU" ou "Ei Chico"', () => {
+  const on = { id: 'overlay_on', arg: null };
+  for (const t of ['ei app liga a sobreposição', 'Ei CWU, liga a sobreposição', 'ei c w u liga a sobreposição', 'ei cê dáblio u liga a sobreposição',
+    'Ei Chico, liga a sobreposição', 'oi chico liga a sobreposição', 'hey chico liga a sobreposição']) assert.deepEqual(P(t), on, t);
+  assert.equal(P('ei chico abre o app')?.id, 'open_app');
+  assert.equal(P('chico liga a sobreposição'), null);
+  assert.equal(intents.hasWake('ei chico faz um café'), true);
+});
+
+test('voz: frase certa com confiança baixa vale; só a etiqueta, sem o texto confirmar, não', async () => {
+  const seen = [];
+  const onSet = (v) => seen.push(v);
+  db.events.on('overlay-set', onSet);
+  try {
+    await voice.onHeard({ text: 'ei app ... liga ... sobreposição ...', tag: '', confidence: 'Low' });
+    assert.deepEqual(seen, [true]);
+    await voice.onHeard({ text: 'ei app ...', tag: 'overlay_on|', confidence: 'Low' });
+    assert.deepEqual(seen, [true], 'etiqueta sozinha com confiança baixa é ignorada');
+  } finally {
+    db.events.off('overlay-set', onSet);
+  }
+});
+
+test('voz: cada sessão de escuta usa arquivos próprios (desligar e ligar rápido não apaga os da nova)', () => {
+  const a = voice.grammarFile();
+  const b = voice.grammarFile();
+  try { assert.notEqual(a, b); } finally { for (const f of [a, b]) { try { require('fs').unlinkSync(f); } catch (e) {} } }
+  const launcher = voice.elevatedLauncherScript('C:/t/r.ps1', 'C:/t/o.out', 'x');
+  assert.match(launcher, /ReadToEnd\(\)/, 'lê só linhas completas');
+  assert.match(launcher, /type = 'lost'/, 'avisa se o reconhecedor morreu');
+  assert.match(voice.recognizerScript('C:/t/g.grxml', { outFile: 'C:/t/o.out' }), /for \(\$i = 0; \$i -lt 20/, 'tenta gravar de novo');
 });

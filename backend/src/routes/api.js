@@ -109,6 +109,21 @@ const routes = [
     const after = Number(new URL(req.url, 'http://x').searchParams.get('after')) || 0;
     res.json({ success: true, data: { seq: voice.uiSeq, actions: voice.uiSince(after) } });
   } },
+  // Pacote de vozes (Piper): baixar, cancelar, remover e ouvir; e os alertas sonoros
+  { method: 'GET', path: '/api/voice/pack', handler: (req, res) => res.json({ success: true, data: require('../services/voicePack').status() }) },
+  { method: 'POST', path: '/api/voice/pack/install', handler: (req, res) => res.json({ success: true, data: require('../services/voicePack').install(String((req.body || {}).voice || '')) }) },
+  { method: 'POST', path: '/api/voice/pack/cancel', handler: (req, res) => res.json({ success: true, data: require('../services/voicePack').cancel() }) },
+  { method: 'POST', path: '/api/voice/pack/remove', handler: async (req, res) => res.json({ success: true, data: await require('../services/voicePack').remove((req.body || {}).voice || null) }) },
+  { method: 'POST', path: '/api/voice/preview', handler: async (req, res) => {
+    const b = req.body || {};
+    const spoken = await require('../utils/tts').speak('Olá! É assim que eu vou responder aos seus comandos.', { voice: String(b.voice || ''), rate: Number(b.rate) || 100 });
+    res.json({ success: true, data: { spoken } });
+  } },
+  { method: 'POST', path: '/api/voice/sound', handler: (req, res) => {
+    const name = String((req.body || {}).name || '');
+    if (require('../utils/sounds').SOUNDS[name]) require('../utils/tts').play(name);
+    res.json({ success: true });
+  } },
   { method: 'GET', path: '/api/voice/status', handler: (req, res) => res.json({ success: true, data: require('../services/voiceService').snapshot() }) },
   { method: 'POST', path: '/api/voice/toggle', handler: (req, res) => {
     // No app, o Electron liga/desliga (e avisa na tela); sem ele, o próprio serviço alterna

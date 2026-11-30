@@ -31,6 +31,8 @@ class LocalDatabase {
         hotkeyVoice: 'Alt+H',
         // Comandos de voz: responder em voz alta (voz do Windows)
         voiceReplies: true,
+        voiceName: '',     // voz do pacote de vozes (Piper): faber, cadu, jeff ou edresson
+        voiceRate: 100,    // velocidade da fala em %
         overlayPosition: 'top-right',
         overlayX: 40,
         overlayY: 40,

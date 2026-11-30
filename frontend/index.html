@@ -1034,29 +1034,63 @@
                 <h3 class="c-card__title"><svg class=c-icon aria-hidden=true><use href=#i-mic></use></svg> Comandos de voz</h3>
                 <span class="c-badge c-badge--neutral" id="voice-status">Desligado</span>
               </div>
-              <p class="c-field__hint">Ligue pelo atalho (padrão Alt + H) ou pelo botão. Com a escuta ligada, fale <strong>"Ei app"</strong> e o comando. Usa o reconhecimento de fala do próprio Windows, em português e sem internet: o áudio não sai do seu PC.</p>
+              <p class="c-field__hint">Ligue pelo atalho (padrão Alt + H) ou pelo botão. Com a escuta ligada, chame o app com <strong>"Ei app"</strong>, <strong>"Ei CWU"</strong> ou <strong>"Ei Chico"</strong> e fale o comando. Usa o reconhecimento de fala do próprio Windows, em português e sem internet: o áudio não sai do seu PC.</p>
               <p class="c-field__hint c-voice__error u-hidden" id="voice-error"></p>
               <div class="c-form">
                 <div><button type="button" class="c-btn c-btn--primary c-btn--sm" id="btn-voice-toggle"><svg class=c-icon aria-hidden=true><use href=#i-mic></use></svg> <span>Ligar comandos de voz</span></button></div>
-                <label class="c-check-row">
-                  <input type="checkbox" data-setting="voiceReplies">
-                  <span class="c-check-row__text">
-                    <span>Responder em voz alta</span>
-                    <span class="c-field__hint">O app confirma cada comando falando (voz do Windows), além do aviso na tela.</span>
-                  </span>
-                </label>
+                <div class="c-voice__block">
+                  <span class="c-field__label">Alertas sonoros</span>
+                  <p class="c-field__hint">O app confirma com sons: ao ligar e desligar, quando você pergunta "você me escuta?", quando entende um comando e quando não entende.</p>
+                  <div class="c-voice__sounds">
+                    <button type="button" class="c-btn c-btn--ghost c-btn--sm js-voice-sound" data-sound="on"><svg class=c-icon aria-hidden=true><use href=#i-play></use></svg> <span>Ligado</span></button>
+                    <button type="button" class="c-btn c-btn--ghost c-btn--sm js-voice-sound" data-sound="off"><svg class=c-icon aria-hidden=true><use href=#i-play></use></svg> <span>Desligado</span></button>
+                    <button type="button" class="c-btn c-btn--ghost c-btn--sm js-voice-sound" data-sound="listening"><svg class=c-icon aria-hidden=true><use href=#i-play></use></svg> <span>Estou ouvindo</span></button>
+                    <button type="button" class="c-btn c-btn--ghost c-btn--sm js-voice-sound" data-sound="ok"><svg class=c-icon aria-hidden=true><use href=#i-play></use></svg> <span>Entendi</span></button>
+                    <button type="button" class="c-btn c-btn--ghost c-btn--sm js-voice-sound" data-sound="error"><svg class=c-icon aria-hidden=true><use href=#i-play></use></svg> <span>Não entendi</span></button>
+                  </div>
+                </div>
+                <div class="c-voice__block" id="voice-pack">
+                  <span class="c-field__label">Pacote de vozes</span>
+                  <div id="voice-pack-body"><p class="c-field__hint">Carregando…</p></div>
+                </div>
+                <div class="c-voice__block u-hidden" id="voice-pack-options">
+                  <label class="c-check-row">
+                    <input type="checkbox" data-setting="voiceReplies">
+                    <span class="c-check-row__text">
+                      <span>Responder em voz alta</span>
+                      <span class="c-field__hint">O app fala a resposta de cada comando com a voz do pacote. Ligar e desligar continuam só com o alerta sonoro.</span>
+                    </span>
+                  </label>
+                  <div class="o-grid o-grid--2">
+                    <label class="c-field" for="setting-voice-name">
+                      <span class="c-field__label">Voz</span>
+                      <div class="c-select-wrapper">
+                        <select id="setting-voice-name" class="c-select"></select>
+                        <span class="c-select-arrow"><svg class=c-icon aria-hidden=true><use href=#i-chevron-down></use></svg></span>
+                      </div>
+                    </label>
+                    <label class="c-field" for="setting-voice-rate">
+                      <span class="c-field__label">Velocidade da fala <output class="c-range-value" data-for="setting-voice-rate"></output></span>
+                      <input type="range" id="setting-voice-rate" class="c-range" min="50" max="200" step="10" data-setting="voiceRate" data-unit="%">
+                      <span class="c-range-scale"><span>Mais devagar</span><span>Mais rápido</span></span>
+                    </label>
+                  </div>
+                  <div><button type="button" class="c-btn c-btn--secondary c-btn--sm" id="btn-voice-preview"><svg class=c-icon aria-hidden=true><use href=#i-play></use></svg> <span>Ouvir esta voz</span></button></div>
+                </div>
               </div>
               <p class="c-field__hint u-hidden" id="voice-last"></p>
               <div class="c-voice__help">
                 <strong>Fale do seu jeito</strong>
-                <p class="c-field__hint">Não precisa decorar frases: comece com "Ei app" e use as palavras do que quer fazer. "Ei app, sobreposição no canto superior direito" e "Ei app, mudar a sobreposição para a direita em cima" fazem a mesma coisa.</p>
+                <p class="c-field__hint">Não precisa decorar frases: comece com "Ei app", "Ei CWU" ou "Ei Chico" e use as palavras do que quer fazer. "Ei app, sobreposição no canto superior direito" e "Ei app, mudar a sobreposição para a direita em cima" fazem a mesma coisa.</p>
                 <ul>
                   <li><strong>Sobreposição:</strong> ligar ou desligar, mudar de canto, maior ou menor, mais ou menos transparente, horizontal ou vertical, mostrar ou esconder FPS, CPU, GPU, RAM e temperaturas, posicionar arrastando</li>
                   <li><strong>Boost e limpeza:</strong> executar o boost, limpar a memória, limpar os temporários, analisar ou limpar o disco (a limpeza pede confirmação na tela)</li>
                   <li><strong>Energia e ajustes:</strong> ativar ou desativar alto desempenho, Modo de Jogo, gravação em segundo plano, agendamento de GPU, SysMain, inicialização rápida, telemetria, aceleração do mouse, Game Bar, suspensão de USB, monitor na taxa máxima, criar ponto de restauração</li>
-                  <li><strong>App:</strong> abrir qualquer aba (drivers, discos, logs, configurações…), verificar drivers, procurar atualizações, exportar relatório, mudar tema ou idioma, abrir ou minimizar o app</li>
+                  <li><strong>Janela:</strong> abrir ou trazer de volta ("maximize o app"), minimizar, tela cheia ("deixe o app em tela cheia"), voltar ao tamanho normal, fechar (fica nos ícones ocultos) e encerrar o app</li>
+                  <li><strong>Abas:</strong> abrir qualquer aba ou seção (drivers, discos, memória RAM, ajustes do Windows, prioridade, erros do Windows, temas, preferências…), "próxima aba", "aba anterior", "voltar"</li>
+                  <li><strong>App:</strong> verificar drivers, procurar atualizações, exportar relatório, mudar tema ou idioma</li>
                   <li><strong>Perguntas:</strong> "qual a temperatura da CPU?", "quanto de memória está em uso?", "qual o FPS?", "quanto espaço livre tem no disco?"</li>
-                  <li><strong>Voz:</strong> "pare de ouvir", "ajuda"</li>
+                  <li><strong>Voz:</strong> "você me escuta?" (ele confirma que está ouvindo), "pare de ouvir", "ajuda"</li>
                 </ul>
               </div>
             </div>

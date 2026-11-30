@@ -25,16 +25,21 @@ const TWEAK_NAMES = {
 };
 
 const PAGE_NAMES = {
-  specs: 'System Specs', scan: 'Drivers', softs: 'Softwares', boost: 'Boost', competitive: 'Competitivo', perf: 'Performance',
-  disks: 'Discos', startup: 'Inicialização', logs: 'Logs', security: 'Segurança', settings: 'Configurações',
+  specs: 'System Specs', scan: 'Drivers', softs: 'Softwares', boost: 'Boost', competitive: 'Competitivo',
+  priority: 'Prioridade de processos', perf: 'Performance', monitor: 'Monitor', tweaks: 'Ajustes do Windows', ram: 'Memória RAM',
+  disks: 'Discos', startup: 'Inicialização', logs: 'Logs', win_errors: 'Erros do Windows', app_history: 'Histórico do CWU App',
+  security: 'Segurança', settings: 'Configurações', prefs: 'Preferências', themes: 'Temas', overlay_settings: 'Configurações da sobreposição',
   versions: 'Novas Versões', account: 'Minha Conta', assistant: 'Assistente'
 };
 
 // Tela de cada página (aba e, quando houver, sub-aba)
 const PAGE_TARGETS = {
   specs: ['specs'], scan: ['scan'], softs: ['softs'], boost: ['boost', 'boost', 'optimize'], competitive: ['boost', 'boost', 'competitive'],
-  perf: ['perf', 'perf', 'monitor'], disks: ['perf', 'perf', 'disks'], startup: ['perf', 'perf', 'startup'], logs: ['logs'],
-  security: ['security'], settings: ['settings', 'settings', 'prefs'], versions: ['versions'], account: ['account'], assistant: ['assistant']
+  priority: ['boost', 'boost', 'priority'], perf: ['perf'], monitor: ['perf', 'perf', 'monitor'], tweaks: ['perf', 'perf', 'tweaks'],
+  ram: ['perf', 'perf', 'ram'], disks: ['perf', 'perf', 'disks'], startup: ['perf', 'perf', 'startup'], logs: ['logs'],
+  win_errors: ['logs', 'logs', 'windows'], app_history: ['logs', 'logs', 'app'], security: ['security'],
+  settings: ['settings'], prefs: ['settings', 'settings', 'prefs'], themes: ['settings', 'settings', 'themes'],
+  overlay_settings: ['settings', 'settings', 'overlay'], versions: ['versions'], account: ['account'], assistant: ['assistant']
 };
 
 const THEME_NAMES = { graphite: 'Grafite', frost: 'Névoa', indigo: 'Índigo' };
@@ -197,7 +202,14 @@ async function run(cmd, voice) {
     case 'language': ui(voice, { type: 'language', lang: a }); return { ok: true, reply: a === 'en-US' ? 'Idioma inglês.' : 'Idioma português.' };
     case 'navigate': navigate(voice, a); return { ok: true, reply: `Abrindo ${PAGE_NAMES[a] || a}.` };
     case 'open_app': db.events.emit('show-main-window'); return { ok: true, reply: 'Abrindo o app.' };
-    case 'hide_app': db.events.emit('hide-main-window'); return { ok: true, reply: 'App minimizado.' };
+    case 'hide_app': db.events.emit('window-control', 'minimize'); return { ok: true, reply: 'App minimizado.' };
+    case 'window_maximize': db.events.emit('window-control', 'maximize'); return { ok: true, reply: 'App maximizado.' };
+    case 'window_restore': db.events.emit('window-control', 'restore'); return { ok: true, reply: 'Janela no tamanho normal.' };
+    case 'window_close': db.events.emit('window-control', 'tray'); return { ok: true, reply: 'Fechei o app. Ele continua nos ícones ocultos.' };
+    case 'app_quit': db.events.emit('window-control', 'quit'); return { ok: true, reply: 'Encerrando o CWU App. Até mais!' };
+    case 'tab_next': ui(voice, { type: 'tab-step', dir: 1 }); return { ok: true, reply: 'Próxima aba.' };
+    case 'tab_prev': ui(voice, { type: 'tab-step', dir: -1 }); return { ok: true, reply: 'Aba anterior.' };
+    case 'tab_back': ui(voice, { type: 'tab-back' }); return { ok: true, reply: 'Voltando.' };
     case 'help': navigate(voice, 'settings'); voice.pushUi({ type: 'voice-help' }); return { ok: true, reply: 'Abri a lista de comandos de voz.' };
 
     // ----- Perguntas
@@ -229,9 +241,14 @@ async function run(cmd, voice) {
     }
 
     // ----- Voz
+    case 'ping': {
+      const replies = ['Sim, estou te ouvindo.', 'Estou aqui, pode falar.', 'Te ouço bem. O que deseja?'];
+      voice.pingCount = ((voice.pingCount || 0) + 1) % replies.length;
+      return { ok: true, reply: replies[voice.pingCount], sound: 'listening' };
+    }
     case 'voice_off':
       setTimeout(() => voice.stop(), 50);
-      return { ok: true, reply: 'Comandos de voz desligados.' };
+      return { ok: true, reply: 'Comandos de voz desligados.', sound: 'off' };
     default:
       return { ok: false, reply: 'Comando desconhecido.' };
   }

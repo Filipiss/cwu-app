@@ -106,7 +106,17 @@ function showMainWindow() {
   if (!mainWindow) return createWindow();
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
-  mainWindow.focus();
+  bringToFront(mainWindow);
+}
+
+// Traz a janela para a frente mesmo quando o pedido vem de fora dela (atalho, voz): o Windows
+// costuma só piscar o ícone na barra de tarefas quando um app em segundo plano pede foco.
+function bringToFront(win) {
+  if (!win || win.isDestroyed()) return;
+  win.setAlwaysOnTop(true);
+  win.focus();
+  win.moveTop();
+  setTimeout(() => { if (!win.isDestroyed()) win.setAlwaysOnTop(false); }, 300);
 }
 
 function quitApp() {
@@ -153,7 +163,7 @@ function refreshTrayMenu() {
       click: toggleOverlay
     },
     {
-      label: `Comandos de voz: "Ei app" (${hotkeys.current('voice')})`,
+      label: `Comandos de voz: "Ei app", "Ei CWU" ou "Ei Chico" (${hotkeys.current('voice')})`,
       type: 'checkbox',
       checked: voice.status === 'listening' || voice.status === 'starting',
       click: toggleVoice
@@ -295,22 +305,41 @@ function registerHotkeys() {
 function toggleVoice() {
   const st = voice.toggle();
   const on = st.status === 'starting' || st.status === 'listening';
-  voiceFeedback({ text: on ? 'Comandos de voz ligados. Fale "Ei app" e o comando.' : 'Comandos de voz desligados.', ok: true, short: on ? 'Comandos de voz ligados.' : 'Comandos de voz desligados.' });
+  // Deixa o áudio pronto para os próximos alertas saírem na hora
+  if (on) require('./src/utils/tts').warmUp();
+  voiceFeedback({ text: on ? 'Comandos de voz ligados. Fale "Ei app", "Ei CWU" ou "Ei Chico" e o comando.' : 'Comandos de voz desligados.', ok: true, sound: on ? 'on' : 'off' });
 }
 
-function speak(text) {
-  if (!settings().voiceReplies || process.platform !== 'win32') return;
-  const b64 = Buffer.from(String(text).slice(0, 200), 'utf8').toString('base64');
-  require('./src/utils/powershell').runPowerShell(`
-Add-Type -AssemblyName System.Speech
-$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
-$v = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -eq 'pt-BR' } | Select-Object -First 1
-if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }
-$s.Speak([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')))`, 15000).catch(() => {});
+// Janela pelos comandos de voz. "Fechar" deixa o app nos ícones ocultos; "encerrar" sai de vez
+// (com um tempo para a resposta falada terminar).
+function windowControl(action) {
+  if (action === 'quit') { setTimeout(quitApp, 2500); return; }
+  if (!mainWindow) { if (action !== 'tray' && action !== 'minimize') createWindow(); return; }
+  if (action === 'minimize') mainWindow.minimize();
+  else if (action === 'tray') mainWindow.hide();
+  else if (action === 'maximize') {
+    // Minimizado ou nos ícones ocultos: primeiro volta para a tela, depois maximiza
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.maximize();
+    bringToFront(mainWindow);
+  } else if (action === 'restore') {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    bringToFront(mainWindow);
+  }
 }
 
-function voiceFeedback({ text, ok, short }) {
-  speak(short || text);
+// Resposta a um comando de voz: aviso na tela e som. Ligar e desligar tocam só o alerta. Os demais
+// são falados quando o pacote de vozes está instalado; sem ele, tocam o alerta correspondente
+// (entendi, "estou ouvindo" ou não entendi).
+function voiceFeedback({ text, ok, short, sound }) {
+  const tts = require('./src/utils/tts');
+  const alert = sound || (ok === false ? 'error' : 'ok');
+  if (sound === 'on' || sound === 'off') tts.play(sound);
+  else if (tts.canSpeak()) tts.speak(short || text).then((spoken) => { if (!spoken) tts.play(alert); });
+  else tts.play(alert);
   if (Notification.isSupported()) new Notification({ title: ok === false ? 'CWU App: comando não executado' : 'CWU App', body: text, icon: ICON, silent: true }).show();
 }
 
@@ -434,11 +463,12 @@ if (!gotTheLock) {
     db.events.on('overlay-set', setOverlayVisible);
     db.events.on('show-main-window', showMainWindow);
     db.events.on('hide-main-window', () => { if (mainWindow) mainWindow.minimize(); });
+    db.events.on('window-control', windowControl);
     db.events.on('voice-feedback', voiceFeedback);
     db.events.on('voice-toggle', toggleVoice);
     voice.on('state', (st) => {
       refreshTrayMenu();
-      if (st.status === 'error' && st.error) voiceFeedback({ text: st.error, ok: false, short: 'Os comandos de voz pararam. Veja o motivo no app.' });
+      if (st.status === 'error' && st.error) voiceFeedback({ text: st.error, ok: false, short: 'Os comandos de voz pararam. Veja o motivo no app.', sound: 'error' });
     });
     // Configurações alteradas no app: a sobreposição relê sozinha; aqui só reposiciona
     db.events.on('settings', positionOverlay);
@@ -456,7 +486,7 @@ if (!gotTheLock) {
   });
 
   app.on('before-quit', () => { isQuitting = true; });
-  app.on('will-quit', () => { globalShortcut.unregisterAll(); voice.stop(); });
+  app.on('will-quit', () => { globalShortcut.unregisterAll(); voice.stop(); require('./src/utils/tts').stop(); });
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin' && isQuitting) app.quit();

@@ -295,3 +295,9 @@
 .c-voice__error { color: var(--color-danger); }
 .c-voice__help { margin-top: var(--spacing-sm); font-size: 0.85rem; color: var(--color-text-secondary); }
 .c-voice__help ul { margin: 6px 0 0; padding-left: 18px; line-height: 1.6; }
+
+/* Comandos de voz: alertas sonoros e pacote de vozes */
+.c-voice__block { display: flex; flex-direction: column; gap: var(--spacing-sm, 8px); padding-top: var(--spacing-sm, 8px); border-top: 1px solid var(--color-border, rgba(127,127,127,.2)); }
+.c-voice__sounds { display: flex; flex-wrap: wrap; gap: var(--spacing-xs, 6px); }
+.c-voice__pack-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-sm, 8px); }
+.c-voice__progress { display: flex; flex-direction: column; gap: 6px; }

@@ -19,7 +19,19 @@ const HotkeysModule = {
     document.addEventListener('keydown', (e) => this.onKey(e), true);
     this.load();
     this.loadVoice();
+    this.loadPack();
+    document.querySelectorAll('.js-voice-sound').forEach(btn => btn.addEventListener('click', () => {
+      API.request('/api/voice/sound', { method: 'POST', body: JSON.stringify({ name: btn.dataset.sound }) }).catch(() => {});
+    }));
+    document.getElementById('setting-voice-name')?.addEventListener('change', (e) => this.chooseVoice(e.target.value));
     this.watchVoiceUi();
+    this.trackTabs();
+    document.getElementById('btn-voice-preview')?.addEventListener('click', () => {
+      API.request('/api/voice/preview', {
+        method: 'POST',
+        body: JSON.stringify({ voice: document.getElementById('setting-voice-name')?.value || '', rate: Number(document.getElementById('setting-voice-rate')?.value) || 100 })
+      }).then(r => { if (!(r.data || {}).spoken) App.showToast(this.t('Não foi possível tocar a voz. Tente baixar o pacote de novo.'), 'warning', 6000); }).catch(() => {});
+    });
     // Atualiza o estado da voz enquanto a aba de configurações está aberta
     this.voiceTimer = setInterval(() => {
       const card = document.getElementById('voice-card');
@@ -128,6 +140,119 @@ const HotkeysModule = {
     }
   },
 
+  // ===== Pacote de vozes (Piper) =====
+  pack: null,
+  packTimer: null,
+
+  mb(bytes) { return (Number(bytes || 0) / 1048576).toLocaleString(I18N.lang || 'pt-BR', { maximumFractionDigits: 1 }); },
+
+  async loadPack() {
+    let st;
+    try { st = (await API.request('/api/voice/pack')).data; } catch (e) { return; }
+    if (!st) return;
+    this.pack = st;
+    this.renderPack();
+    // Enquanto baixa, atualiza a cada 700 ms
+    clearTimeout(this.packTimer);
+    if (st.downloading) this.packTimer = setTimeout(() => this.loadPack(), 700);
+  },
+
+  renderPack() {
+    const body = document.getElementById('voice-pack-body');
+    const opts = document.getElementById('voice-pack-options');
+    const st = this.pack;
+    if (!body || !st) return;
+    const def = st.voices.find(v => v.id === st.defaultVoice) || st.voices[0];
+    const size = this.mb((st.engine ? 0 : 22477236) + def.size);
+    let html = '';
+    if (st.downloading) {
+      const d = st.downloading;
+      const pct = d.total ? Math.min(100, Math.round(d.received / d.total * 100)) : 0;
+      const step = d.step === 'engine' ? this.t('Baixando o Piper…') : d.step === 'extract' ? this.t('Instalando o Piper…') : `${this.t('Baixando a voz')} ${this.esc((st.voices.find(v => v.id === d.voice) || {}).name || '')}…`;
+      const speed = d.speed ? ` · ${this.mb(d.speed)} MB/s` : '';
+      html = `<div class="c-voice__progress">
+        <span class="c-field__hint">${step} ${this.mb(d.received)} ${this.t('de')} ${this.mb(d.total)} MB${speed}</span>
+        <div class="c-progress-bar"><div class="c-progress-bar__fill" style="width:${pct}%"></div></div>
+        <div><button type="button" class="c-btn c-btn--secondary c-btn--sm" id="btn-voice-pack-cancel">${this.t('Cancelar')}</button></div>
+      </div>`;
+    } else if (st.installed) {
+      html = `<div class="c-voice__pack-row">
+        <span class="c-badge c-badge--success">${this.t('Instalado')}</span>
+        <span class="c-field__hint">${this.t('Vozes neurais que rodam no seu PC, sem internet. Escolha a voz abaixo.')}</span>
+        <button type="button" class="c-btn c-btn--ghost c-btn--sm" id="btn-voice-pack-remove">${this.t('Remover pacote')}</button>
+      </div>`;
+    } else {
+      html = `<p class="c-field__hint">${this.t('Com o pacote, o app responde aos comandos falando, com uma voz neural (Piper) que roda no seu PC, sem internet e igual em qualquer computador. Sem ele, o app só usa os alertas sonoros.')}</p>
+        <div class="c-voice__pack-row">
+          <button type="button" class="c-btn c-btn--primary c-btn--sm" id="btn-voice-pack-install"><svg class=c-icon aria-hidden=true><use href=#i-download></use></svg> <span>${this.t('Baixar pacote de vozes')}</span></button>
+          <span class="c-field__hint">${this.t('Download único de')} ${size} MB</span>
+        </div>`;
+    }
+    if (st.error && !st.downloading) html += `<p class="c-field__hint c-voice__error">${this.esc(this.t(st.error))}</p>`;
+    body.innerHTML = html;
+    body.querySelector('#btn-voice-pack-install')?.addEventListener('click', () => this.installVoice(st.defaultVoice));
+    body.querySelector('#btn-voice-pack-cancel')?.addEventListener('click', async () => { await API.request('/api/voice/pack/cancel', { method: 'POST', body: '{}' }).catch(() => {}); this.loadPack(); });
+    body.querySelector('#btn-voice-pack-remove')?.addEventListener('click', () => this.removePack());
+
+    // Opções de fala: só com o pacote instalado
+    opts?.classList.toggle('u-hidden', !st.installed);
+    const sel = document.getElementById('setting-voice-name');
+    if (sel && st.installed) {
+      const g = (v) => this.t(v.gender === 'male' ? 'masculina' : 'feminina');
+      sel.innerHTML = st.voices.map(v => `<option value="${this.esc(v.id)}">${this.esc(v.name)} (${g(v)}${v.quality === 'low' ? ', ' + this.t('qualidade menor') : ''})${v.installed ? '' : ` — ${this.t('baixar')} ${this.mb(v.size)} MB`}</option>`).join('');
+      const want = (typeof SettingsModule !== 'undefined' && SettingsModule.settings.voiceName) || '';
+      const active = st.voices.find(v => v.id === want && v.installed) || st.voices.find(v => v.installed);
+      if (active) sel.value = active.id;
+      sel.disabled = Boolean(st.downloading);
+    }
+  },
+
+  async installVoice(voice) {
+    await API.request('/api/voice/pack/install', { method: 'POST', body: JSON.stringify({ voice }) }).catch(() => {});
+    this.loadPack();
+  },
+
+  chooseVoice(id) {
+    const v = (this.pack?.voices || []).find(x => x.id === id);
+    if (!v) return;
+    if (!v.installed) { this.installVoice(id); return; } // escolher uma voz que falta já baixa ela
+    SettingsModule.settings.voiceName = id;
+    SettingsModule.saveSettings();
+  },
+
+  async removePack() {
+    const ok = await Confirm.ask({ title: this.t('Remover pacote de vozes?'), message: this.t('O app volta a responder só com os alertas sonoros. Dá para baixar de novo quando quiser.'), confirmLabel: this.t('Remover'), danger: true });
+    if (!ok) return;
+    await API.request('/api/voice/pack/remove', { method: 'POST', body: '{}' }).catch(() => {});
+    this.loadPack();
+  },
+
+  // ===== Histórico de abas (para "voltar") =====
+  tabHistory: [],
+
+  trackTabs() {
+    const original = App.switchTab.bind(App);
+    App.switchTab = (tabId) => {
+      const from = App.currentTab;
+      original(tabId);
+      if (from && App.currentTab !== from && !this.goingBack) this.tabHistory = [...this.tabHistory, from].slice(-20);
+    };
+  },
+
+  stepTab(dir) {
+    const tabs = [...document.querySelectorAll('.js-nav-item')].filter(el => el.offsetParent !== null).map(el => el.dataset.tab);
+    if (!tabs.length) return;
+    const i = tabs.indexOf(App.currentTab);
+    App.switchTab(tabs[(i + dir + tabs.length) % tabs.length]);
+  },
+
+  backTab() {
+    const prev = this.tabHistory.pop();
+    if (!prev) return;
+    this.goingBack = true;
+    try { App.switchTab(prev); } finally { this.goingBack = false; }
+  },
+
   // ===== Ações de tela pedidas por comando de voz (abrir aba, analisar, tema…) =====
   uiSeq: null,
 
@@ -152,6 +277,12 @@ const HotkeysModule = {
       case 'navigate':
         App.switchTab(a.tab);
         if (a.group && a.view && typeof SubTabs !== 'undefined') SubTabs.show(a.group, a.view);
+        break;
+      case 'tab-step':
+        this.stepTab(a.dir < 0 ? -1 : 1);
+        break;
+      case 'tab-back':
+        this.backTab();
         break;
       case 'disk-analyze':
         DisksModule.load();

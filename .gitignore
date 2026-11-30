@@ -20,3 +20,6 @@ present video/
 
 # PresentMon: baixado à parte (ver backend/bin/README.md) e incluído no build
 backend/bin/*.exe
+
+# Alertas sonoros gerados pelo app (comandos de voz)
+backend/data/sounds/
